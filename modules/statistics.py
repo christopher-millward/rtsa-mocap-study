@@ -752,7 +752,7 @@ def operated_rotation_rate_subgroups(
 
     Returns:
         Mapping of comparison name to {group label: rotation rates}, with the
-        comparisons "Sex" (Men, Women) and "Dominance" (Dominant arm,
+        comparisons "Sex" (MMale, Female) and "Dominance" (Dominant arm,
         Non-dominant arm).
     """
     return _operated_arm_subgroups(
@@ -775,7 +775,7 @@ def _operated_arm_subgroups(
         "Sex": _split_operated_arm_groups(
             analysis_data,
             column=SEX_CODE,
-            levels={"Men": "M", "Women": "F"},
+            levels={"Male": "M", "Female": "F"},
             comparison_name="Male vs female operated arms",
         ),
         "Dominance": _split_operated_arm_groups(
