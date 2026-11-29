@@ -6,6 +6,7 @@ from pathlib import Path
 from typing_extensions import Literal, cast
 from modules.general_utilities import (
     convert_heatmap_to_degrees,
+    create_percent_of_total_heatmap,
     create_rotation_matrices,
     create_rotation_rate_heatmap,
 )
@@ -77,6 +78,12 @@ def main():
             arm.humerothoracic.rotation_rate_heatmap = rotation_rate_heatmap
             arm.humerothoracic.trace_total = cumulative_motion_heatmap.cumulative_motion.sum()
             arm.humerothoracic.rotation_rate = arm.humerothoracic.trace_total / mocap_duration
+
+            # create heatmap of the percentage of total motion in each bin
+            arm.humerothoracic.percent_of_total_heatmap = create_percent_of_total_heatmap(
+                cumulative_motion_heatmap,
+                arm.humerothoracic.trace_total,
+            )
 
         # update progress bar
         get_pbar_manager().update_outer()

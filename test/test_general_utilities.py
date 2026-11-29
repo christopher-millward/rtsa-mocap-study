@@ -7,6 +7,10 @@ from modules.general_utilities import (
     convert_heatmap_to_degrees,
     convert_all_heatmaps_to_degrees,
     create_rotation_rate_heatmap,
+    create_percent_of_total_heatmap,
+    add_percent_of_total_heatmaps,
+    stack_heatmaps,
+    summarize_heatmap_stack,
 )
 from schema import Heatmap, ArmRotationDetails, ParticipantDetails, RotationData
 
@@ -496,3 +500,344 @@ class TestConvertAllHeatmapsToDegrees:
 
         assert participant.left.humerothoracic.cumulative_rotation_heatmap is not original_left
         assert participant.right.humerothoracic.cumulative_rotation_heatmap is not original_right
+
+
+class TestCreatePercentOfTotalHeatmap:
+    @staticmethod
+    def create_test_heatmap() -> Heatmap:
+        values = np.array([[10.0, 20.0], [30.0, 40.0]])  # sums to 100
+        return Heatmap(
+            bin_width=10,
+            elevation_range_end=20,
+            poe_range_end=20,
+            elevation=values.copy(),
+            poe=(values * 2).copy(),
+            ir_er=(values * 3).copy(),
+            cumulative_motion=(values * 4).copy(),
+            sample_count=np.array([[1, 2], [3, 4]], dtype=np.int32),
+        )
+
+    def test_normalizes_cumulative_motion_to_trace_total(self):
+        heatmap = self.create_test_heatmap()
+
+        result = create_percent_of_total_heatmap(heatmap, np.float64(400.0))
+
+        np.testing.assert_allclose(
+            result.cumulative_motion,
+            np.array([[10.0, 20.0], [30.0, 40.0]]),
+        )
+
+    def test_normalizes_cumulative_motion_to_trace_total_not_its_own_sum(self):
+        heatmap = self.create_test_heatmap()
+
+        result = create_percent_of_total_heatmap(heatmap, np.float64(800.0))
+
+        np.testing.assert_allclose(
+            result.cumulative_motion,
+            np.array([[5.0, 10.0], [15.0, 20.0]]),
+        )
+
+    def test_normalizes_each_euler_component_to_its_own_total(self):
+        heatmap = self.create_test_heatmap()
+        expected = np.array([[10.0, 20.0], [30.0, 40.0]])
+
+        result = create_percent_of_total_heatmap(heatmap, np.float64(400.0))
+
+        np.testing.assert_allclose(result.elevation, expected)
+        np.testing.assert_allclose(result.poe, expected)
+        np.testing.assert_allclose(result.ir_er, expected)
+
+    def test_every_motion_array_sums_to_100(self):
+        rng = np.random.default_rng(0)
+        shape = (9, 18)
+        cumulative_motion = rng.random(shape)
+        heatmap = Heatmap(
+            elevation=rng.random(shape),
+            poe=rng.random(shape),
+            ir_er=rng.random(shape),
+            cumulative_motion=cumulative_motion,
+            sample_count=np.ones(shape, dtype=np.int32),
+        )
+
+        result = create_percent_of_total_heatmap(
+            heatmap, cumulative_motion.sum())
+
+        for values in (
+            result.elevation,
+            result.poe,
+            result.ir_er,
+            result.cumulative_motion,
+        ):
+            assert values.sum() == pytest.approx(100.0)
+
+    def test_copies_heatmap_metadata_and_sample_counts(self):
+        heatmap = self.create_test_heatmap()
+
+        result = create_percent_of_total_heatmap(heatmap, np.float64(400.0))
+
+        assert result.bin_width == heatmap.bin_width
+        assert result.elevation_range_end == heatmap.elevation_range_end
+        assert result.poe_range_end == heatmap.poe_range_end
+        np.testing.assert_array_equal(
+            result.sample_count, heatmap.sample_count)
+        assert result.sample_count is not heatmap.sample_count
+
+    def test_does_not_modify_input_heatmap(self):
+        heatmap = self.create_test_heatmap()
+        original = self.create_test_heatmap()
+
+        create_percent_of_total_heatmap(heatmap, np.float64(400.0))
+
+        assert heatmap == original
+
+    @pytest.mark.parametrize(
+        "trace_total",
+        [
+            pytest.param(np.float64(0.0), id="zero"),
+            pytest.param(np.float64(-1.0), id="negative"),
+            pytest.param(None, id="none"),
+            pytest.param(np.float64(np.nan), id="nan"),
+        ],
+    )
+    def test_rejects_invalid_trace_total(self, trace_total):
+        heatmap = self.create_test_heatmap()
+
+        with pytest.raises(ValueError, match="trace_total must be greater than zero"):
+            create_percent_of_total_heatmap(heatmap, trace_total)
+
+    @pytest.mark.parametrize(
+        "component",
+        [
+            pytest.param("elevation", id="elevation"),
+            pytest.param("poe", id="poe"),
+            pytest.param("ir_er", id="ir_er"),
+        ],
+    )
+    def test_rejects_euler_component_with_no_motion(self, component):
+        heatmap = self.create_test_heatmap()
+        setattr(heatmap, component, np.zeros((2, 2), dtype=np.float64))
+
+        with pytest.raises(ValueError, match=f"{component} total must be greater than zero"):
+            create_percent_of_total_heatmap(heatmap, np.float64(400.0))
+
+
+def _create_rotation_data(value: float) -> RotationData:
+    """Create RotationData whose heatmaps are filled with multiples of value.
+
+    cumulative_rotation_heatmap = value, rotation_rate_heatmap = value * 10,
+    percent_of_total_heatmap = value * 100, so tests can tell them apart.
+    """
+    shape = (9, 18)
+    heatmap = Heatmap(
+        elevation=np.full(shape, value, dtype=np.float64),
+        poe=np.full(shape, value, dtype=np.float64),
+        ir_er=np.full(shape, value, dtype=np.float64),
+        cumulative_motion=np.full(shape, value, dtype=np.float64),
+        sample_count=np.ones(shape, dtype=np.int32),
+    )
+    return RotationData(
+        trace_total=np.float64(value * shape[0] * shape[1]),
+        cumulative_rotation_heatmap=heatmap,
+        rotation_rate_heatmap=Heatmap(
+            cumulative_motion=np.full(shape, value * 10, dtype=np.float64)
+        ),
+        percent_of_total_heatmap=Heatmap(
+            cumulative_motion=np.full(shape, value * 100, dtype=np.float64)
+        ),
+    )
+
+
+def _create_participant(
+    rtsa_side: str,
+    left_value: float,
+    right_value: float,
+) -> ParticipantDetails:
+    """Create a participant with heatmaps filled with the given values."""
+    return ParticipantDetails(
+        filename=Path("participant_01.txt"),
+        rtsa_side=rtsa_side,  # type: ignore
+        tsa_side=None,
+        dominant_arm="right",
+        age=70,
+        sex="F",
+        start_time=time(0, 0, 0),
+        left=ArmRotationDetails(
+            humerothoracic=_create_rotation_data(left_value)),
+        right=ArmRotationDetails(
+            humerothoracic=_create_rotation_data(right_value)),
+    )
+
+
+class TestAddPercentOfTotalHeatmaps:
+    def test_sets_percent_heatmap_for_both_arms(self):
+        participant = _create_participant("left", 1.0, 2.0)
+        n_bins = 9 * 18
+
+        add_percent_of_total_heatmaps([participant])
+
+        for arm in (participant.left, participant.right):
+            percent = arm.humerothoracic.percent_of_total_heatmap
+            np.testing.assert_allclose(
+                percent.cumulative_motion, 100 / n_bins)
+            assert percent.cumulative_motion.sum() == pytest.approx(100.0)
+
+    def test_matches_create_percent_of_total_heatmap(self):
+        participant = _create_participant("right", 1.0, 2.0)
+        rotation_data = participant.right.humerothoracic
+        expected = create_percent_of_total_heatmap(
+            rotation_data.cumulative_rotation_heatmap,
+            rotation_data.trace_total,  # type: ignore
+        )
+
+        add_percent_of_total_heatmaps([participant])
+
+        assert rotation_data.percent_of_total_heatmap == expected
+
+    def test_works_when_field_is_missing_from_older_results(self):
+        participant = _create_participant("left", 1.0, 2.0)
+        # Simulate RotationData unpickled from before the field existed
+        del participant.left.humerothoracic.__dict__["percent_of_total_heatmap"]
+
+        add_percent_of_total_heatmaps([participant])
+
+        percent = participant.left.humerothoracic.percent_of_total_heatmap
+        assert percent.cumulative_motion.shape == (9, 18)
+
+    def test_returns_same_list(self):
+        participants = [_create_participant("left", 1.0, 2.0)]
+
+        result = add_percent_of_total_heatmaps(participants)
+
+        assert result is participants
+
+
+class TestStackHeatmaps:
+    @pytest.mark.parametrize(
+        ("metric", "multiplier"),
+        [
+            pytest.param("cumulative_rotation", 1, id="cumulative_rotation"),
+            pytest.param("rotation_rate", 10, id="rotation_rate"),
+            pytest.param("percent_of_total", 100, id="percent_of_total"),
+        ],
+    )
+    def test_selects_heatmap_for_metric(self, metric, multiplier):
+        data = [_create_participant("left", 1.0, 2.0)]
+
+        result = stack_heatmaps(
+            data, "operated", "cumulative_motion", "humerothoracic", metric)
+
+        np.testing.assert_allclose(result, 1.0 * multiplier)
+
+    @pytest.mark.parametrize(
+        ("side", "expected"),
+        [
+            pytest.param("operated", 1.0, id="operated"),
+            pytest.param("non_operated", 2.0, id="non_operated"),
+        ],
+    )
+    def test_selects_requested_side(self, side, expected):
+        data = [_create_participant("left", 1.0, 2.0)]
+
+        result = stack_heatmaps(
+            data, side, "cumulative_motion", "humerothoracic")
+
+        np.testing.assert_allclose(result, expected)
+
+    @pytest.mark.parametrize(
+        "value",
+        ["cumulative_motion", "elevation", "poe", "ir_er"],
+    )
+    def test_accepts_every_heatmap_value(self, value):
+        data = [_create_participant("left", 1.0, 2.0)]
+
+        result = stack_heatmaps(data, "operated", value, "humerothoracic")
+
+        assert result.shape == (1, 9, 18)
+
+    def test_stacks_one_heatmap_per_participant_in_order(self):
+        data = [
+            _create_participant("left", 1.0, 2.0),
+            _create_participant("right", 3.0, 4.0),
+        ]
+
+        result = stack_heatmaps(
+            data, "operated", "cumulative_motion", "humerothoracic")
+
+        assert result.shape == (2, 9, 18)
+        np.testing.assert_allclose(result[0], 1.0)
+        np.testing.assert_allclose(result[1], 4.0)
+
+
+class TestSummarizeHeatmapStack:
+    @staticmethod
+    def create_test_stack() -> np.ndarray:
+        """Five participants, 1 x 2 bins. Bin 0: 1..5, bin 1: skewed."""
+        return np.array(
+            [
+                [[1.0, 0.0]],
+                [[2.0, 0.0]],
+                [[3.0, 0.0]],
+                [[4.0, 1.0]],
+                [[5.0, 9.0]],
+            ]
+        )
+
+    def test_mean_summary(self):
+        stack = self.create_test_stack()
+
+        result = summarize_heatmap_stack(stack, "mean")
+
+        assert result.statistic == "mean"
+        assert result.n == 5
+        np.testing.assert_allclose(result.center, [[3.0, 2.0]])
+        np.testing.assert_allclose(
+            result.sd, np.std(stack, axis=0, ddof=1))  # type: ignore
+        np.testing.assert_allclose(result.spread, result.sd)  # type: ignore
+        assert result.spread_label == "SD"
+        assert result.q1 is None and result.q3 is None
+
+    def test_median_summary(self):
+        stack = self.create_test_stack()
+
+        result = summarize_heatmap_stack(stack, "median")
+
+        assert result.statistic == "median"
+        assert result.n == 5
+        np.testing.assert_allclose(result.center, [[3.0, 0.0]])
+        np.testing.assert_allclose(result.q1, [[2.0, 0.0]])  # type: ignore
+        np.testing.assert_allclose(result.q3, [[4.0, 1.0]])  # type: ignore
+        np.testing.assert_allclose(result.spread, [[2.0, 1.0]])
+        assert result.spread_label == "IQR"
+        assert result.sd is None
+
+    def test_mean_of_percent_heatmaps_sums_to_100(self):
+        rng = np.random.default_rng(1)
+        stack = rng.random((6, 9, 18))
+        stack = stack / stack.sum(axis=(1, 2), keepdims=True) * 100
+
+        result = summarize_heatmap_stack(stack, "mean")
+
+        assert result.center.sum() == pytest.approx(100.0)
+
+    @pytest.mark.parametrize(
+        "statistic",
+        [
+            pytest.param("Mean", id="capitalized"),
+            pytest.param("mode", id="unsupported"),
+            pytest.param(None, id="none"),
+        ],
+    )
+    def test_rejects_invalid_statistic(self, statistic):
+        with pytest.raises(ValueError, match="statistic must be one of"):
+            summarize_heatmap_stack(self.create_test_stack(), statistic)
+
+    @pytest.mark.parametrize(
+        "stack",
+        [
+            pytest.param(np.zeros((0, 9, 18)), id="empty"),
+            pytest.param(np.zeros((9, 18)), id="2d"),
+        ],
+    )
+    def test_rejects_invalid_stack(self, stack):
+        with pytest.raises(ValueError, match="stacked_heatmaps must have shape"):
+            summarize_heatmap_stack(stack, "mean")

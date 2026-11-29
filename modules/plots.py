@@ -16,16 +16,24 @@ from typing import Literal
 from config import (
     CUMULATIVE_MOTION_RAINCLOUD_PATH,
     OPERATED_CUMULATIVE_MOTION_HEATMAP_PATH,
+    OPERATED_PERCENT_OF_TOTAL_HEATMAP_PATH,
     OPERATED_ROTATION_RATE_HEATMAP_PATH,
     OPERATED_SUBGROUP_RAINCLOUD_PATH,
     RESULTS_PICKLE_PATH,
     ROTATION_RATE_RAINCLOUD_PATH,
+)
+from modules.general_utilities import (
+    HEATMAP_FIELDS,
+    add_percent_of_total_heatmaps,
+    stack_heatmaps,
+    summarize_heatmap_stack,
 )
 from modules.statistics import (
     NON_OPERATED_CUMULATIVE_ROTATION,
     NON_OPERATED_ROTATION_RATE,
     OPERATED_CUMULATIVE_ROTATION,
     OPERATED_ROTATION_RATE,
+    PERCENT_OF_TOTAL_SUMMARY_STATISTIC,
     create_rotation_data_dataframe,
     operated_rotation_rate_subgroups,
 )
@@ -45,46 +53,17 @@ dpi = 600  # dots per inch for the plots
 transparent = False  # whether to save plots with transparent background
 titles = False
 
-# -------------------------------------------------------------------
-# Helper Functions
-# -------------------------------------------------------------------
-
-
-def _stack_heatmaps(
-    data: list[ParticipantDetails],
-    side: Literal["operated", "non_operated"],
-    value: Literal["cumulative_motion", "elevation", "POE", "IR_ER"],
-    motion_type: Literal["humerothoracic", "glenohumeral"],
-    metric: Literal["cumulative_rotation",
-                    "rotation_rate"] = "cumulative_rotation",
-) -> np.ndarray:
-    """
-    Stack heatmaps from a list of ParticipantDetails objects.
-
-    Args:
-        data (list[ParticipantDetails]): List of ParticipantDetails objects.
-        side (Literal["operated", "non_operated"]): The side of the body to consider.
-        value (Literal["cumulative_motion", "elevation", "POE", "IR_ER"]): The value to extract from the heatmap.
-        motion_type (Literal["humerothoracic", "glenohumeral"]): The type of motion to consider.
-
-    Returns:
-        np.ndarray: A stacked array of heatmaps.
-    """
-    heatmaps = []
-
-    for participant in data:
-        side_data = getattr(participant, side)[0]
-        motion_data = getattr(side_data, motion_type)
-        heatmap_field = (
-            "cumulative_rotation_heatmap"
-            if metric == "cumulative_rotation"
-            else "rotation_rate_heatmap"
-        )
-        heatmap = getattr(getattr(motion_data, heatmap_field), value)
-
-        heatmaps.append(heatmap)
-
-    return np.stack(heatmaps, axis=0)
+# Heatmap display settings for each metric: (divisor applied to values for
+# display, colour bar label after the statistic name, quantity named in the
+# title).
+HEATMAP_DISPLAY: dict[str, tuple[float, str, str]] = {
+    "cumulative_rotation": (
+        1000, "Rotation (degrees) $\\times 10^3$", "Rotation"),
+    "rotation_rate": (
+        1000, "Rotation Rate (degrees per hour) $\\times 10^3$", "Rotation"),
+    "percent_of_total": (
+        1, "% of Total Rotation", "Percentage of Total Rotation"),
+}
 
 
 # -------------------------------------------------------------------
@@ -342,7 +321,7 @@ def plot_operated_subgroup_raincloud(
 def plot_heatmap(
     data: list[ParticipantDetails],
     side: Literal["operated", "non_operated"],
-    value: Literal["cumulative_motion", "elevation", "POE", "IR_ER"],
+    value: Literal["cumulative_motion", "elevation", "poe", "ir_er"],
     motion_type: Literal["humerothoracic", "glenohumeral"],
     out_path: Path,
     fig_size: tuple[float, float] = fig_size,
@@ -351,29 +330,45 @@ def plot_heatmap(
     dpi: int = dpi,
     titles: bool = titles,
     metric: Literal["cumulative_rotation",
-                    "rotation_rate"] = "cumulative_rotation",
+                    "rotation_rate",
+                    "percent_of_total"] = "cumulative_rotation",
+    statistic: Literal["mean", "median"] = "mean",
 ) -> None:
+    """Plot a heatmap of the per-bin summary across all participants.
+
+    Each cell is coloured by the mean or median across participants and
+    annotated with "mean (SD)" or "median (IQR)".
+
+    Args:
+        data (list[ParticipantDetails]): List of ParticipantDetails objects.
+        side: The arm to plot.
+        value: The heatmap array to plot.
+        motion_type: The type of motion to plot.
+        out_path (Path): Path to save the plot.
+        fig_size (tuple): Size of the figure.
+        palette (str): Color map for the heatmap.
+        transparent (bool): Whether to save with a transparent background.
+        dpi (int): Resolution of the saved figure.
+        titles (bool): Whether to add a title.
+        metric: Which heatmap to plot (see HEATMAP_DISPLAY).
+        statistic: "mean" (annotated with SD) or "median" (annotated with
+            IQR).
+    """
 
     # Prep the data
-    stacked_heatmaps = _stack_heatmaps(
+    stacked_heatmaps = stack_heatmaps(
         data=data,
         side=side,
         value=value,
         motion_type=motion_type,
         metric=metric,
     )
-    mean_heatmap = np.mean(stacked_heatmaps, axis=0)
-    # Use ddof=1 for sample standard deviation
-    std_heatmap = np.std(stacked_heatmaps, axis=0, ddof=1)
+    summary = summarize_heatmap_stack(stacked_heatmaps, statistic)
+    scale, unit_label, title_quantity = HEATMAP_DISPLAY[metric]
 
-    # plot the heatmap with mean and std
-    heatmap_field = (
-        "cumulative_rotation_heatmap"
-        if metric == "cumulative_rotation"
-        else "rotation_rate_heatmap"
-    )
+    # plot the heatmap with the summary statistic and its spread
     root_heatmap = getattr(getattr(data[0], side)[0], motion_type)
-    root_heatmap = getattr(root_heatmap, heatmap_field)
+    root_heatmap = getattr(root_heatmap, HEATMAP_FIELDS[metric])
     x_min = 0
     x_max = root_heatmap.poe_range_end
     y_min = 0
@@ -384,38 +379,32 @@ def plot_heatmap(
     x = np.arange(x_min, x_max, step)
     y = np.arange(y_min, y_max, step)
 
-    # Scale values by 10^2 for display
-    mean_scaled = mean_heatmap / 1000
-    std_scaled = std_heatmap / 1000
+    # Scale values for display
+    center_scaled = summary.center / scale
+    spread_scaled = summary.spread / scale
 
-    # Create annotation strings: "mean (std)"
-    annotations = np.empty(mean_heatmap.shape, dtype=object)
+    # Create annotation strings: "mean (SD)" or "median (IQR)"
+    annotations = np.empty(center_scaled.shape, dtype=object)
 
-    for i in range(mean_heatmap.shape[0]):
-        for j in range(mean_heatmap.shape[1]):
+    for i in range(center_scaled.shape[0]):
+        for j in range(center_scaled.shape[1]):
             annotations[i, j] = (
-                f"{mean_scaled[i, j]:.1f}\n"
-                f"({std_scaled[i, j]:.1f})"
+                f"{center_scaled[i, j]:.1f}\n"
+                f"({spread_scaled[i, j]:.1f})"
             )
 
     # Create heatmap
     fig, ax = plt.subplots(figsize=fig_size)
 
-    unit_label = (
-        "Mean Rotation (degrees)"
-        if metric == "cumulative_rotation"
-        else "Mean Rotation Rate (degrees per hour)"
-    )
-
     sns.heatmap(
-        mean_scaled,
+        center_scaled,
         annot=annotations,
         annot_kws={"fontsize": 8},
         fmt="",
         cmap=palette,
         xticklabels=x,
         yticklabels=y,
-        cbar_kws={"label": f"{unit_label} $\\times 10^3$"},
+        cbar_kws={"label": f"{statistic.capitalize()} {unit_label}"},
         ax=ax,
     )
 
@@ -425,7 +414,8 @@ def plot_heatmap(
     plt.tight_layout()
     if titles:
         ax.set_title(
-            f"Mean (SD) {motion_type.capitalize()} Rotation Observed in RTSA Shoulders "
+            f"{statistic.capitalize()} ({summary.spread_label}) "
+            f"{motion_type.capitalize()} {title_quantity} Observed in RTSA Shoulders "
             f"in Each Range of Elevation and Plane of Elevation"
         )
 
@@ -505,6 +495,21 @@ def create_and_save_all_figures(
         metric="rotation_rate",
     )
 
+    plot_heatmap(
+        data=data,
+        side="operated",
+        value="cumulative_motion",
+        motion_type="humerothoracic",
+        out_path=OPERATED_PERCENT_OF_TOTAL_HEATMAP_PATH,
+        fig_size=fig_size,
+        palette=palette,
+        transparent=transparent,
+        dpi=dpi,
+        titles=titles,
+        metric="percent_of_total",
+        statistic=PERCENT_OF_TOTAL_SUMMARY_STATISTIC,
+    )
+
 
 # -------------------------------------------------------------------
 # main() runner to re-plot all figures if this module is run directly
@@ -513,6 +518,9 @@ def main():
     """Re-plot all figures if this module is run directly."""
     # Load data from pickle
     data = pd.read_pickle(Path(RESULTS_PICKLE_PATH))
+
+    # (Re)build percent-of-total heatmaps, in case the pickle predates them
+    data = add_percent_of_total_heatmaps(data)
 
     # Create and save all figures
     create_and_save_all_figures(data)

@@ -40,6 +40,11 @@ Statistical approach
   of men, women, dominant arms and non-dominant arms side by side. It is
   descriptive only (each participant appears in one sex group and one
   dominance group, so the four columns are not mutually exclusive).
+* Percent of total motion per bin: each arm's cumulative motion heatmap is
+  normalized to that arm's total rotation, then summarized bin by bin across
+  participants as a mean (SD) or a median (Q1, Q3), set by
+  `PERCENT_OF_TOTAL_SUMMARY_STATISTIC`. Per-bin means sum to 100%; per-bin
+  medians generally do not.
 
 No p-value adjustment is applied. All tests are two-sided with alpha = 0.05.
 """
@@ -47,14 +52,28 @@ No p-value adjustment is applied. All tests are two-sided with alpha = 0.05.
 import warnings
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from scipy import stats
 from datetime import datetime
 
 from config import STATISTICS_OUTPUT_PATH, RESULTS_PICKLE_PATH
-from schema import ParticipantDetails
+from modules.general_utilities import (
+    add_percent_of_total_heatmaps,
+    stack_heatmaps,
+    summarize_heatmap_stack,
+)
+from schema import Heatmap, ParticipantDetails
+
+# -------------------------------------------------------------------
+# Percent of total motion: summary statistic across participants.
+# Set to "mean" (reported with SD) or "median" (reported with Q1 and Q3).
+# Used by the percent-of-total table and the percent-of-total heatmap figure.
+# -------------------------------------------------------------------
+PERCENT_OF_TOTAL_SUMMARY_STATISTIC: Literal["mean", "median"] = "mean"
 
 # -------------------------------------------------------------------
 # Constants for column names in the statistics DataFrame
@@ -858,6 +877,95 @@ def _compare_operated_arm_groups(
 
 
 # -------------------------------------------------------------------
+# Helper functions: percent of total motion per bin
+# -------------------------------------------------------------------
+
+def _bin_labels(range_end: int, bin_width: int) -> list[str]:
+    """Return "start–end" labels for each bin, e.g. ["0–20", "20–40", ...]."""
+    return [
+        f"{start}–{start + bin_width}"
+        for start in range(0, range_end, bin_width)
+    ]
+
+
+def _heatmap_grid_table(
+    values: npt.NDArray[np.float64],
+    heatmap: Heatmap,
+    title: str,
+) -> pd.DataFrame:
+    """Lay out per-bin values in the same grid as the heatmap figures.
+
+    Args:
+        values: Array of shape (n_elev_bins, n_poe_bins).
+        heatmap: A heatmap with the same binning, used for the bin labels.
+        title: Text for the top-left cell, describing the values.
+
+    Returns:
+        DataFrame with one row per elevation bin and one column per POE bin
+        (degrees). The first column holds the elevation bin labels.
+    """
+    table = pd.DataFrame(
+        values,
+        columns=_bin_labels(heatmap.poe_range_end, heatmap.bin_width),
+    )
+    table.insert(
+        0,
+        f"{title} | Elevation (rows) x POE (columns), degrees",
+        _bin_labels(heatmap.elevation_range_end, heatmap.bin_width),
+    )
+    return table
+
+
+def _create_percent_of_total_tables(
+    data: list[ParticipantDetails],
+    side: Literal["operated", "non_operated"],
+    statistic: Literal["mean", "median"] = PERCENT_OF_TOTAL_SUMMARY_STATISTIC,
+) -> list[pd.DataFrame]:
+    """Summarize the percentage of total motion in each bin across participants.
+
+    Each participant's humerothoracic cumulative motion heatmap is
+    normalized to their total rotation (see `create_percent_of_total_heatmap`),
+    then summarized bin by bin. Bins where a participant had no motion count
+    as 0%.
+
+    Args:
+        data: List of ParticipantDetails objects, one per participant.
+        side: The arm to summarize.
+        statistic: "mean" (tables: mean, SD) or "median" (tables: median,
+            Q1, Q3).
+
+    Returns:
+        Grid tables, one per statistic, laid out like the heatmap figures.
+    """
+    stack = stack_heatmaps(
+        data=data,
+        side=side,
+        value="cumulative_motion",
+        motion_type="humerothoracic",
+        metric="percent_of_total",
+    )
+    summary = summarize_heatmap_stack(stack, statistic)
+    heatmap = getattr(data[0], side)[0].humerothoracic.percent_of_total_heatmap
+
+    arm_label = "Operated" if side == "operated" else "Non-operated"
+    prefix = f"{arm_label} arm (n = {summary.n}): % of total motion"
+
+    if statistic == "mean":
+        grids = {"Mean": summary.center, "SD": summary.sd}
+    else:
+        grids = {
+            "Median": summary.center,
+            "Q1 (25th percentile)": summary.q1,
+            "Q3 (75th percentile)": summary.q3,
+        }
+
+    return [
+        _heatmap_grid_table(values, heatmap, f"{prefix}, {label}")  # type: ignore
+        for label, values in grids.items()
+    ]
+
+
+# -------------------------------------------------------------------
 # Helper functions: output
 # -------------------------------------------------------------------
 
@@ -932,7 +1040,13 @@ def run_statistics(
         for label, values in groups.items()
     })
 
-    # 6. Save the tables to an Excel file
+    # 6. Percentage of total motion in each heatmap bin, for both arms
+    percent_of_total_by_bin = [
+        *_create_percent_of_total_tables(data, "operated"),
+        *_create_percent_of_total_tables(data, "non_operated"),
+    ]
+
+    # 7. Save the tables to an Excel file
     _save_tables_to_excel(
         {
             "raw_demographics": [demographics_data],
@@ -942,6 +1056,7 @@ def run_statistics(
             "male_vs_female": male_vs_female,
             "dominant_vs_non_dominant": dominant_vs_non_dominant,
             "operated_arm_subgroups": [subgroup_distribution],
+            "percent_of_total_by_bin": percent_of_total_by_bin,
         },
         out_path,
     )
@@ -961,6 +1076,9 @@ def main() -> None:
 
     # Load data from pickle
     data = pd.read_pickle(Path(RESULTS_PICKLE_PATH))
+
+    # (Re)build percent-of-total heatmaps, in case the pickle predates them
+    data = add_percent_of_total_heatmaps(data)
 
     # Run all statistics
     run_statistics(data)

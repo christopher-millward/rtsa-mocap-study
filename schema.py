@@ -95,11 +95,17 @@ class RotationData:
         rotation_rate (np.float64 | None): The rotation rate per hour (deg / hr).
         cumulative_rotation_heatmap (Heatmap): The cumulative rotation heatmap for the arm.
         rotation_rate_heatmap (Heatmap): The heatmap of rotation rates in degrees per hour.
+        percent_of_total_heatmap (Heatmap): The percentage of the arm's motion
+            observed in each bin. cumulative_motion is normalized to
+            trace_total, and each Euler component (elevation, poe, ir_er) is
+            normalized to its own total across all bins, so every array sums
+            to 100.
     """
     trace_total: np.float64 | None = None
     rotation_rate: np.float64 | None = None
     cumulative_rotation_heatmap: Heatmap = field(default_factory=Heatmap)
     rotation_rate_heatmap: Heatmap = field(default_factory=Heatmap)
+    percent_of_total_heatmap: Heatmap = field(default_factory=Heatmap)
 
 
 @dataclass
