@@ -118,6 +118,7 @@ def convert_heatmap_to_degrees(heatmap: Heatmap) -> Heatmap:
     deg_heatmap = Heatmap(
         bin_width=heatmap.bin_width,
         elevation_range_end=heatmap.elevation_range_end,
+        poe_range_start=heatmap.poe_range_start,
         poe_range_end=heatmap.poe_range_end,
         elevation=np.degrees(heatmap.elevation),
         poe=np.degrees(heatmap.poe),
@@ -151,6 +152,7 @@ def create_rotation_rate_heatmap(
     return Heatmap(
         bin_width=heatmap.bin_width,
         elevation_range_end=heatmap.elevation_range_end,
+        poe_range_start=heatmap.poe_range_start,
         poe_range_end=heatmap.poe_range_end,
         elevation=heatmap.elevation / mocap_duration,
         poe=heatmap.poe / mocap_duration,
@@ -211,6 +213,7 @@ def create_percent_of_total_heatmap(
     return Heatmap(
         bin_width=heatmap.bin_width,
         elevation_range_end=heatmap.elevation_range_end,
+        poe_range_start=heatmap.poe_range_start,
         poe_range_end=heatmap.poe_range_end,
         elevation=_as_percent_of_total(
             heatmap.elevation, heatmap.elevation.sum(), "elevation total"),

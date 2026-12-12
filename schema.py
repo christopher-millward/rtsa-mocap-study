@@ -16,14 +16,19 @@ class Heatmap:
     """
     Type definition for a heatmap.
 
-    Each of elevation, poe, and ir_er is a 2D array (shape n_elev_bins, n_poe_bins) 
-    representing the cumulative motion in each bin (grid cell) of the heatmap. 
-    The shape of these arrays is determined by the bin_width, which must evenly 
+    Each of elevation, poe, and ir_er is a 2D array (shape n_elev_bins, n_poe_bins)
+    representing the cumulative motion in each bin (grid cell) of the heatmap.
+    The shape of these arrays is determined by the bin_width, which must evenly
     divide 360 degrees.
+
+    The plane-of-elevation (POE) range follows the ISB convention by default:
+    -180 to 180 degrees, where 0 is abduction and 90 is forward flexion. The
+    first POE bin (column 0) starts at poe_range_start.
 
     Attributes:
         bin_width (int): Width of each heatmap bin in degrees.
         elevation_range_end (int): End of the elevation range in degrees.
+        poe_range_start (int): Start of the plane-of-elevation range in degrees.
         poe_range_end (int): End of the plane-of-elevation range in degrees.
         elevation (npt.NDArray[np.float64]): Array of cumulative elevation motion.
         poe (npt.NDArray[np.float64]): Array of cumulative plane-of-elevation motion.
@@ -34,7 +39,8 @@ class Heatmap:
 
     bin_width: int = 20
     elevation_range_end: int = 180
-    poe_range_end: int = 360
+    poe_range_start: int = -180
+    poe_range_end: int = 180
 
     elevation: npt.NDArray[np.float64] = field(
         default_factory=lambda: np.empty((0, 0), dtype=np.float64)
@@ -58,9 +64,16 @@ class Heatmap:
                 f"bin_width ({self.bin_width}) must evenly divide {self.elevation_range_end}."
             )
 
-        if self.poe_range_end % self.bin_width != 0:
+        if self.poe_range_start >= self.poe_range_end:
             raise ValueError(
-                f"bin_width ({self.bin_width}) must evenly divide {self.poe_range_end}."
+                f"poe_range_start ({self.poe_range_start}) must be less than "
+                f"poe_range_end ({self.poe_range_end})."
+            )
+
+        poe_range = self.poe_range_end - self.poe_range_start
+        if poe_range % self.bin_width != 0:
+            raise ValueError(
+                f"bin_width ({self.bin_width}) must evenly divide {poe_range}."
             )
 
     def __eq__(self, other: object) -> bool:
@@ -70,6 +83,7 @@ class Heatmap:
         return (
             self.bin_width == other.bin_width
             and self.elevation_range_end == other.elevation_range_end
+            and self.poe_range_start == other.poe_range_start
             and self.poe_range_end == other.poe_range_end
             and np.array_equal(self.elevation, other.elevation)
             and np.array_equal(self.poe, other.poe)
@@ -82,7 +96,7 @@ class Heatmap:
     def shape(self) -> tuple[int, int]:
         """Return the shape of the heatmap arrays."""
         n_elev_bins = self.elevation_range_end // self.bin_width
-        n_poe_bins = self.poe_range_end // self.bin_width
+        n_poe_bins = (self.poe_range_end - self.poe_range_start) // self.bin_width
         return (n_elev_bins, n_poe_bins)
 
 

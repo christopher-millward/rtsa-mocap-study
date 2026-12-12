@@ -151,6 +151,7 @@ class TestConvertHeatmapToDegrees:
         heatmap = Heatmap(
             bin_width=20,
             elevation_range_end=180,
+            poe_range_start=0,
             poe_range_end=360,
             elevation=radians,
             poe=radians,
@@ -170,6 +171,7 @@ class TestConvertHeatmapToDegrees:
         heatmap = Heatmap(
             bin_width=20,
             elevation_range_end=180,
+            poe_range_start=0,
             poe_range_end=360,
             elevation=np.array([np.pi]),
             poe=np.array([np.pi]),
@@ -182,6 +184,7 @@ class TestConvertHeatmapToDegrees:
 
         assert result.bin_width == heatmap.bin_width
         assert result.elevation_range_end == heatmap.elevation_range_end
+        assert result.poe_range_start == heatmap.poe_range_start
         assert result.poe_range_end == heatmap.poe_range_end
         assert result.sample_count is heatmap.sample_count
 
@@ -196,6 +199,7 @@ class TestConvertHeatmapToDegrees:
         heatmap = Heatmap(
             bin_width=20,
             elevation_range_end=180,
+            poe_range_start=0,
             poe_range_end=360,
             elevation=values,
             poe=values,
@@ -218,6 +222,7 @@ class TestConvertHeatmapToDegrees:
         heatmap = Heatmap(
             bin_width=20,
             elevation_range_end=180,
+            poe_range_start=0,
             poe_range_end=360,
             elevation=values,
             poe=values.copy(),
@@ -242,6 +247,7 @@ class TestCreateRotationRateHeatmap:
         return Heatmap(
             bin_width=10,
             elevation_range_end=20,
+            poe_range_start=0,
             poe_range_end=20,
             elevation=values.copy(),
             poe=(values + 1).copy(),
@@ -270,6 +276,7 @@ class TestCreateRotationRateHeatmap:
 
         assert result.bin_width == heatmap.bin_width
         assert result.elevation_range_end == heatmap.elevation_range_end
+        assert result.poe_range_start == heatmap.poe_range_start
         assert result.poe_range_end == heatmap.poe_range_end
         np.testing.assert_array_equal(
             result.sample_count, heatmap.sample_count)
@@ -437,6 +444,7 @@ class TestConvertAllHeatmapsToDegrees:
                 heatmap.elevation_range_end
                 == original.elevation_range_end
             )
+            assert heatmap.poe_range_start == original.poe_range_start
             assert heatmap.poe_range_end == original.poe_range_end
             np.testing.assert_array_equal(
                 heatmap.sample_count,
@@ -509,6 +517,7 @@ class TestCreatePercentOfTotalHeatmap:
         return Heatmap(
             bin_width=10,
             elevation_range_end=20,
+            poe_range_start=0,
             poe_range_end=20,
             elevation=values.copy(),
             poe=(values * 2).copy(),
@@ -577,6 +586,7 @@ class TestCreatePercentOfTotalHeatmap:
 
         assert result.bin_width == heatmap.bin_width
         assert result.elevation_range_end == heatmap.elevation_range_end
+        assert result.poe_range_start == heatmap.poe_range_start
         assert result.poe_range_end == heatmap.poe_range_end
         np.testing.assert_array_equal(
             result.sample_count, heatmap.sample_count)

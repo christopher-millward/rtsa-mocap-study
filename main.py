@@ -58,9 +58,10 @@ def main():
             # clean and validate data
             cleaned_data = clean_and_validate_data(data)
 
-            # run kinematics (get cumulative rotation heatmap)
+            # run kinematics (get cumulative rotation heatmap, with the
+            # plane of elevation aligned with the ISB convention for this arm)
             cumulative_motion_heatmap = calculate_bin_rotations(
-                cleaned_data, i)
+                cleaned_data, i, side)
 
             # convert kinematics data from radians to degrees for stats and plotting
             cumulative_motion_heatmap = convert_heatmap_to_degrees(

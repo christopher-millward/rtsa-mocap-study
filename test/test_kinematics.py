@@ -10,6 +10,7 @@ from modules.kinematics import (
     _validate_rotation_data,
     _accumulate_euler_components,
     _get_postural_angles,
+    _align_poe_with_isb,
     _normalize_postural_angles,
     _compute_incremental_rotation_matrices,
     _create_relative_matrices_and_postural_angles,
@@ -224,40 +225,204 @@ class TestGetPosturalAngles:
         )
 
 
+class TestAlignPoeWithIsb:
+    """Tests for _align_poe_with_isb."""
+
+    @pytest.mark.parametrize(
+        "arm, raw_poe, expected_poe",
+        [
+            pytest.param(
+                # Raw: 0 = flexion, 90 = abduction, 180 = extension,
+                # 270 = cross-body adduction
+                "right",
+                np.array([0.0, 90.0, 180.0, 270.0]),
+                np.array([90.0, 0.0, -90.0, -180.0]),
+                id="right-arm",
+            ),
+            pytest.param(
+                # Raw: 180 = flexion, 90 = abduction, 0 = extension,
+                # 270 = cross-body adduction
+                "left",
+                np.array([180.0, 90.0, 0.0, 270.0]),
+                np.array([90.0, 0.0, -90.0, -180.0]),
+                id="left-arm",
+            ),
+        ],
+    )
+    def test_maps_anatomical_directions_to_isb_angles(
+        self,
+        arm,
+        raw_poe,
+        expected_poe,
+    ):
+        """Abduction -> 0, flexion -> 90, extension -> -90 on both arms."""
+        result = _align_poe_with_isb(raw_poe, arm)
+
+        np.testing.assert_allclose(
+            result, expected_poe, atol=TEST_PRECISION_TOLERANCE)
+
+    def test_left_and_right_arms_are_mirror_images(self):
+        """Mirrored raw postures on each arm map to the same ISB angle."""
+        raw_right = np.arange(-360.0, 720.0, 7.5)
+        # The left arm's raw angles are mirrored about abduction (90 degrees)
+        raw_left = 180.0 - raw_right
+
+        np.testing.assert_allclose(
+            _align_poe_with_isb(raw_right, "right"),
+            _align_poe_with_isb(raw_left, "left"),
+            atol=TEST_PRECISION_TOLERANCE,
+        )
+
+    @pytest.mark.parametrize("arm", ["left", "right"])
+    def test_output_is_within_isb_range(self, arm):
+        """All outputs fall within [-180, 180)."""
+        raw_poe = np.arange(-1080.0, 1080.0, 0.5)
+
+        result = _align_poe_with_isb(raw_poe, arm)
+
+        assert np.all(result >= -180.0)
+        assert np.all(result < 180.0)
+
+    @pytest.mark.parametrize("arm", ["left", "right"])
+    def test_equivalent_raw_angles_map_to_same_isb_angle(self, arm):
+        """Raw angles that differ by full turns give the same result."""
+        raw_poe = np.array([-170.0, -45.0, 0.0, 33.0, 135.0, 179.0])
+
+        expected = _align_poe_with_isb(raw_poe, arm)
+
+        for n_turns in (-2, -1, 1, 2):
+            np.testing.assert_allclose(
+                _align_poe_with_isb(raw_poe + 360.0 * n_turns, arm),
+                expected,
+                atol=TEST_PRECISION_TOLERANCE,
+            )
+
+    @pytest.mark.parametrize(
+        "anchors, raw_poe, expected_poe",
+        [
+            pytest.param(
+                # Raw angles already follow the ISB convention
+                {"abduction": 0.0, "forward_flexion": 90.0},
+                np.array([0.0, 90.0, -90.0, 180.0, 270.0]),
+                np.array([0.0, 90.0, -90.0, -180.0, -90.0]),
+                id="already-isb",
+            ),
+            pytest.param(
+                # Anchors span the 0/360 wrap point (+90 offset)
+                {"abduction": 350.0, "forward_flexion": 80.0},
+                np.array([350.0, 80.0, 260.0]),
+                np.array([0.0, 90.0, -90.0]),
+                id="anchors-wrap-positive",
+            ),
+            pytest.param(
+                # Anchors span the 0/360 wrap point (-90 offset)
+                {"abduction": 10.0, "forward_flexion": 280.0},
+                np.array([10.0, 280.0, 100.0]),
+                np.array([0.0, 90.0, -90.0]),
+                id="anchors-wrap-negative",
+            ),
+        ],
+    )
+    def test_uses_custom_anchors(self, anchors, raw_poe, expected_poe):
+        """Custom anchors define the abduction origin and the direction."""
+        result = _align_poe_with_isb(
+            raw_poe,
+            "right",
+            raw_poe_anchors={"right": anchors},
+        )
+
+        np.testing.assert_allclose(
+            result, expected_poe, atol=TEST_PRECISION_TOLERANCE)
+
+    def test_rejects_unknown_arm(self):
+        with pytest.raises(ValueError, match="arm must be one of"):
+            _align_poe_with_isb(np.array([0.0]), "both")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        "anchors",
+        [
+            pytest.param({"abduction": 0.0, "forward_flexion": 0.0},
+                         id="same-angle"),
+            pytest.param({"abduction": 0.0, "forward_flexion": 45.0},
+                         id="45-degrees-apart"),
+            pytest.param({"abduction": 0.0, "forward_flexion": 180.0},
+                         id="180-degrees-apart"),
+        ],
+    )
+    def test_rejects_anchors_not_90_degrees_apart(self, anchors):
+        with pytest.raises(ValueError, match="must be 90 degrees apart"):
+            _align_poe_with_isb(
+                np.array([0.0]),
+                "right",
+                raw_poe_anchors={"right": anchors},
+            )
+
+    def test_returns_float64_with_same_shape(self):
+        raw_poe = np.array([0, 90, 180, 270], dtype=np.int64)
+
+        result = _align_poe_with_isb(raw_poe, "right")
+
+        assert result.dtype == np.float64
+        assert result.shape == raw_poe.shape
+
+    def test_does_not_modify_input(self):
+        raw_poe = np.array([0.0, 90.0, 400.0])
+        original = raw_poe.copy()
+
+        _align_poe_with_isb(raw_poe, "left")
+
+        np.testing.assert_array_equal(raw_poe, original)
+
+
 class TestNormalizePosturalAngles:
     @pytest.mark.parametrize(
-        ("raw_angles, expected_angles"),
+        ("arm, raw_angles, expected_angles"),
         [
             (
+                "right",
                 PosturalAngles(
                     poe=np.array([-1.0, 361.0, 725.0]),
                     elevation=np.array([-45.0, 45.0, -120.0]),
                     ir_er=np.array([-1.0, 361.0, 721.0]),
                 ),
                 PosturalAngles(
-                    poe=np.array([359.0, 1.0, 5.0]),
+                    poe=np.array([91.0, 89.0, 85.0]),
                     elevation=np.array([45.0, 45.0, 120.0]),
                     ir_er=np.array([359.0, 1.0, 1.0]),
                 ),
             ),
             (
+                "left",
+                PosturalAngles(
+                    poe=np.array([-1.0, 361.0, 725.0]),
+                    elevation=np.array([-45.0, 45.0, -120.0]),
+                    ir_er=np.array([-1.0, 361.0, 721.0]),
+                ),
+                PosturalAngles(
+                    poe=np.array([-91.0, -89.0, -85.0]),
+                    elevation=np.array([45.0, 45.0, 120.0]),
+                    ir_er=np.array([359.0, 1.0, 1.0]),
+                ),
+            ),
+            (
+                "right",
                 PosturalAngles(
                     poe=np.array([0.0]),
                     elevation=np.array([250.0]),
                     ir_er=np.array([0.0]),
                 ),
                 PosturalAngles(
-                    poe=np.array([0.0]),
+                    poe=np.array([90.0]),
                     elevation=np.array([70.0]),
                     ir_er=np.array([0.0]),
                 ),
             ),
         ],
     )
-    def test_normalize_position_angles(self, raw_angles, expected_angles):
+    def test_normalize_position_angles(self, arm, raw_angles, expected_angles):
         """Test position angle normalization for heatmap binning."""
 
-        normalized_angles = _normalize_postural_angles(raw_angles)
+        normalized_angles = _normalize_postural_angles(raw_angles, arm)
 
         # Assert no NoneTypes to appease the type checker
         assert normalized_angles.poe is not None
@@ -280,8 +445,8 @@ class TestNormalizePosturalAngles:
         )
 
         # Verify binning constraints
-        assert np.all(normalized_angles.poe >= 0)
-        assert np.all(normalized_angles.poe < 360)
+        assert np.all(normalized_angles.poe >= -180)
+        assert np.all(normalized_angles.poe < 180)
 
         assert np.all(normalized_angles.ir_er >= 0)
         assert np.all(normalized_angles.ir_er < 360)
@@ -514,11 +679,12 @@ class TestCreateRelativeMatricesAndPosturalAngles:
         )
 
         result_matrices, result_angles = _create_relative_matrices_and_postural_angles(
-            data
+            data,
+            "left",
         )
 
         get_angles.assert_called_once_with(data)
-        normalize.assert_called_once_with(postural_angles)
+        normalize.assert_called_once_with(postural_angles, "left")
         compute.assert_called_once_with(data)
 
         assert result_matrices is relative_matrices
@@ -548,25 +714,29 @@ class TestCreateRelativeMatricesAndPosturalAngles:
             return_value=relative_matrices,
         )
 
-        _create_relative_matrices_and_postural_angles(data)
+        _create_relative_matrices_and_postural_angles(data, "right")
 
         np.testing.assert_array_equal(data, original)
 
 
 class TestGenerateHeatmapBins:
     @pytest.mark.parametrize(
-        "bin_width, elevation_end, poe_end, expected_count",
+        "bin_width, elevation_end, poe_start, poe_end, expected_count",
         [
-            (10, 180, 360, 18 * 36),
-            (20, 180, 360, 9 * 18),
-            (30, 180, 360, 6 * 12),
-            (90, 180, 360, 2 * 4),
+            (10, 180, 0, 360, 18 * 36),
+            (20, 180, 0, 360, 9 * 18),
+            (30, 180, 0, 360, 6 * 12),
+            (90, 180, 0, 360, 2 * 4),
+            (10, 180, -180, 180, 18 * 36),
+            (20, 180, -180, 180, 9 * 18),
+            (90, 180, -180, 180, 2 * 4),
         ],
     )
     def test_generates_expected_number_of_bins(
         self,
         bin_width: int,
         elevation_end: int,
+        poe_start: int,
         poe_end: int,
         expected_count: int,
     ):
@@ -574,6 +744,7 @@ class TestGenerateHeatmapBins:
             _generate_heatmap_bins(
                 bin_width,
                 elevation_end,
+                poe_start,
                 poe_end,
             )
         )
@@ -586,6 +757,7 @@ class TestGenerateHeatmapBins:
             _generate_heatmap_bins(
                 bin_width=90,
                 elevation_range_end=180,
+                poe_range_start=0,
                 poe_range_end=180,
             )
         )
@@ -599,24 +771,46 @@ class TestGenerateHeatmapBins:
 
         assert bins == expected
 
+    def test_generates_expected_bin_boundaries_for_negative_poe_start(self) -> None:
+        """POE bins start at poe_range_start; elevation bins still start at 0."""
+        bins = list(
+            _generate_heatmap_bins(
+                bin_width=90,
+                elevation_range_end=90,
+                poe_range_start=-180,
+                poe_range_end=180,
+            )
+        )
+
+        expected = [
+            BinBounds(elevation_start=0, elevation_end=90, poe_start=-180, poe_end=-90),
+            BinBounds(elevation_start=0, elevation_end=90, poe_start=-90, poe_end=0),
+            BinBounds(elevation_start=0, elevation_end=90, poe_start=0, poe_end=90),
+            BinBounds(elevation_start=0, elevation_end=90, poe_start=90, poe_end=180),
+        ]
+
+        assert bins == expected
+
     @pytest.mark.parametrize(
-        "bin_width, elevation_end, poe_end",
+        "bin_width, elevation_end, poe_start, poe_end",
         [
-            (10, 180, 360),
-            (20, 180, 360),
-            (45, 180, 360),
+            (10, 180, -180, 180),
+            (20, 180, -180, 180),
+            (45, 180, -180, 180),
         ],
     )
     def test_returns_binbounds_with_integer_fields(
         self,
         bin_width: int,
         elevation_end: int,
+        poe_start: int,
         poe_end: int,
     ):
         bins = list(
             _generate_heatmap_bins(
                 bin_width,
                 elevation_end,
+                poe_start,
                 poe_end,
             )
         )
@@ -636,7 +830,8 @@ class TestGenerateHeatmapBins:
             _generate_heatmap_bins(
                 bin_width,
                 elevation_range_end=180,
-                poe_range_end=360,
+                poe_range_start=-180,
+                poe_range_end=180,
             )
         )
 
@@ -654,7 +849,8 @@ class TestGenerateHeatmapBins:
         iterator = _generate_heatmap_bins(
             bin_width=30,
             elevation_range_end=180,
-            poe_range_end=360,
+            poe_range_start=-180,
+            poe_range_end=180,
         )
 
         assert iter(iterator) is iterator
@@ -1164,6 +1360,7 @@ class TestAddBinResultToHeatmap:
         return Heatmap(
             bin_width=90,
             elevation_range_end=180,
+            poe_range_start=0,
             poe_range_end=180,
             elevation=np.array([[1.0, 2.0], [3.0, 4.0]]),
             poe=np.array([[5.0, 6.0], [7.0, 8.0]]),
@@ -1230,6 +1427,7 @@ class TestAddBinResultToHeatmap:
         heatmap = Heatmap(
             bin_width=90,
             elevation_range_end=180,
+            poe_range_start=0,
             poe_range_end=180,
             elevation=np.zeros((2, 2), dtype=np.float64),
             poe=np.zeros((2, 2), dtype=np.float64),
@@ -1276,7 +1474,8 @@ class TestPopulateHeatmap:
         return Heatmap(
             bin_width=30,
             elevation_range_end=180,
-            poe_range_end=360,
+            poe_range_start=-180,
+            poe_range_end=180,
             elevation=np.empty((0, 0), dtype=np.float64),
             poe=np.empty((0, 0), dtype=np.float64),
             ir_er=np.empty((0, 0), dtype=np.float64),
@@ -1301,20 +1500,20 @@ class TestPopulateHeatmap:
             BinBounds(
                 elevation_start=0,
                 elevation_end=30,
-                poe_start=0,
-                poe_end=30,
+                poe_start=-180,
+                poe_end=-150,
             ),
             BinBounds(
                 elevation_start=0,
                 elevation_end=30,
-                poe_start=30,
-                poe_end=60,
+                poe_start=0,
+                poe_end=30,
             ),
             BinBounds(
                 elevation_start=30,
                 elevation_end=60,
-                poe_start=0,
-                poe_end=30,
+                poe_start=150,
+                poe_end=180,
             ),
         ]
 
@@ -1374,6 +1573,7 @@ class TestPopulateHeatmap:
         generate_bins.assert_called_once_with(
             heatmap.bin_width,
             heatmap.elevation_range_end,
+            heatmap.poe_range_start,
             heatmap.poe_range_end
         )
 
@@ -1388,12 +1588,14 @@ class TestPopulateHeatmap:
                 **bounds.__dict__,
             )
 
-        for bounds in bin_bounds:
+        # POE columns are indexed from poe_range_start (-180), so the bins
+        # starting at -180, 0 and 150 map to columns 0, 6 and 11.
+        for elevation_index, poe_index in [(0, 0), (0, 6), (1, 11)]:
             add_result.assert_any_call(
                 heatmap,
                 result,
-                bounds.elevation_start // heatmap.bin_width,
-                bounds.poe_start // heatmap.bin_width,
+                elevation_index,
+                poe_index,
             )
 
     def test_returns_heatmap_instance(
@@ -1544,7 +1746,8 @@ class TestCalculateBinRotations:
 
         result = calculate_bin_rotations(
             data,
-            participant_idx=1
+            participant_idx=1,
+            arm="right",
         )
 
         mock_validate_matrices.assert_called_once_with(
@@ -1552,7 +1755,8 @@ class TestCalculateBinRotations:
         )
 
         mock_create_relative_matrices_and_postures.assert_called_once_with(
-            validated_data
+            validated_data,
+            "right",
         )
 
         mock_heatmap_constructor.assert_called_once_with()

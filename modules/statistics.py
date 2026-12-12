@@ -880,11 +880,20 @@ def _compare_operated_arm_groups(
 # Helper functions: percent of total motion per bin
 # -------------------------------------------------------------------
 
-def _bin_labels(range_end: int, bin_width: int) -> list[str]:
-    """Return "start–end" labels for each bin, e.g. ["0–20", "20–40", ...]."""
+def _bin_labels(range_start: int, range_end: int, bin_width: int) -> list[str]:
+    """Return "start–end" labels for each bin, e.g. ["0–20", "20–40", ...].
+
+    Args:
+        range_start: Start of the range, in degrees (e.g., -180 for POE).
+        range_end: End of the range, in degrees.
+        bin_width: Width of each bin, in degrees.
+
+    Returns:
+        One label per bin, from range_start to range_end.
+    """
     return [
         f"{start}–{start + bin_width}"
-        for start in range(0, range_end, bin_width)
+        for start in range(range_start, range_end, bin_width)
     ]
 
 
@@ -906,12 +915,13 @@ def _heatmap_grid_table(
     """
     table = pd.DataFrame(
         values,
-        columns=_bin_labels(heatmap.poe_range_end, heatmap.bin_width),
+        columns=_bin_labels(
+            heatmap.poe_range_start, heatmap.poe_range_end, heatmap.bin_width),
     )
     table.insert(
         0,
         f"{title} | Elevation (rows) x POE (columns), degrees",
-        _bin_labels(heatmap.elevation_range_end, heatmap.bin_width),
+        _bin_labels(0, heatmap.elevation_range_end, heatmap.bin_width),
     )
     return table
 

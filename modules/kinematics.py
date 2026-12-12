@@ -10,6 +10,7 @@ import numpy.typing as npt
 from typing import Literal, Tuple, Iterator
 from scipy.spatial.transform import Rotation as R
 from schema import Heatmap
+from config import RAW_POE_ANCHORS
 from modules.data_preprocessing import validate_orthonorm_and_det
 from modules.progress_bar import get_pbar_manager
 
@@ -113,16 +114,85 @@ def _get_postural_angles(
     )
 
 
+def _align_poe_with_isb(
+    poe: npt.NDArray[np.float64],
+    arm: Literal["left", "right"],
+    raw_poe_anchors: dict[str, dict[str, float]] = RAW_POE_ANCHORS,
+) -> npt.NDArray[np.float64]:
+    """Re-express raw plane of elevation (POE) angles in the ISB convention.
+
+    The ISB defines POE such that 0 degrees is abduction, 90 degrees is
+    forward flexion, and -90 degrees is backward flexion (extension), with
+    values in the range [-180, 180) degrees (G. Wu et al. (2005)).
+
+    The raw POE angles are mapped onto this convention using two anatomical
+    anchors for the given arm: the raw angle at which the arm points in
+    abduction, and the raw angle at which it points in forward flexion. The
+    abduction anchor becomes 0 degrees. If forward flexion is found at
+    +90 degrees from abduction, the raw angles keep their direction; if it is
+    found at -90 degrees, the raw angles are mirrored. That is:
+        poe_isb = direction * (poe_raw - abduction_anchor)
+    wrapped to the range [-180, 180).
+
+    Args:
+        poe (npt.NDArray[np.float64]): Raw POE angles in degrees, with shape
+            (n_frames,). Any range is accepted.
+        arm ('left' | 'right'): The arm the angles belong to.
+        raw_poe_anchors (dict[str, dict[str, float]]): For each arm, the raw
+            POE angles (degrees) of 'abduction' and 'forward_flexion'. Default
+            is RAW_POE_ANCHORS from config.
+
+    Returns:
+        npt.NDArray[np.float64]: POE angles in degrees in the ISB convention,
+            in the range [-180, 180), with shape (n_frames,).
+
+    Raises:
+        ValueError: If arm has no entry in raw_poe_anchors.
+        ValueError: If the arm's anchors are not 90 degrees apart.
+    """
+    if arm not in raw_poe_anchors:
+        raise ValueError(
+            f"arm must be one of {sorted(raw_poe_anchors)}, got {arm!r}"
+        )
+
+    abduction = raw_poe_anchors[arm]["abduction"]
+    forward_flexion = raw_poe_anchors[arm]["forward_flexion"]
+
+    # Signed angle from abduction to forward flexion, wrapped to [-180, 180)
+    flexion_offset = np.mod(forward_flexion - abduction + 180.0, 360.0) - 180.0
+
+    # ISB places forward flexion at +90 degrees from abduction. If the raw
+    # angles place it at -90 degrees, the raw direction must be reversed.
+    if np.isclose(flexion_offset, 90.0):
+        direction = 1.0
+    elif np.isclose(flexion_offset, -90.0):
+        direction = -1.0
+    else:
+        raise ValueError(
+            f"The 'abduction' ({abduction}) and 'forward_flexion' "
+            f"({forward_flexion}) anchors for the {arm} arm must be 90 "
+            f"degrees apart."
+        )
+
+    # Shift abduction to 0, apply direction, and wrap to [-180, 180)
+    poe_isb = direction * (np.asarray(poe, dtype=np.float64) - abduction)
+    return np.mod(poe_isb + 180.0, 360.0) - 180.0
+
+
 def _normalize_postural_angles(
     angles: PosturalAngles,
+    arm: Literal["left", "right"],
 ) -> PosturalAngles:
     """Normalize Euler postural angles for workspace binning.
 
-    POE and IR_ER angles are normalized to the range [0, 360) degrees.
+    POE angles are aligned with the ISB convention, in the range [-180, 180)
+    degrees (see `_align_poe_with_isb`).
+    IR_ER angles are normalized to the range [0, 360) degrees.
     Elevation angles are normalized to the range [0, 180] degrees.
 
     Args:
         angles (PosturalAngles): Postural angles in degrees.
+        arm ('left' | 'right'): The arm the angles belong to.
 
     Returns:
         PosturalAngles: Normalized postural angles in degrees.
@@ -139,7 +209,7 @@ def _normalize_postural_angles(
         )
 
     return PosturalAngles(
-        poe=np.mod(angles.poe, 360.0),
+        poe=_align_poe_with_isb(angles.poe, arm),
         elevation=np.mod(np.abs(angles.elevation), 180.0),
         ir_er=np.mod(angles.ir_er, 360.0),
     )
@@ -196,7 +266,8 @@ def _compute_incremental_rotation_matrices(
 
 
 def _create_relative_matrices_and_postural_angles(
-    data: npt.NDArray[np.float64]
+    data: npt.NDArray[np.float64],
+    arm: Literal["left", "right"],
 ) -> tuple[
     npt.NDArray[np.float64],
     PosturalAngles,
@@ -206,6 +277,7 @@ def _create_relative_matrices_and_postural_angles(
 
     Args:
         data (npt.NDArray[np.float64]): Array of rotation matrices with shape (n_frames, 3, 3).
+        arm ('left' | 'right'): The arm the data belongs to.
 
     Returns:
         tuple[npt.NDArray[np.float64], PosturalAngles]: A tuple containing:
@@ -214,7 +286,7 @@ def _create_relative_matrices_and_postural_angles(
     """
 
     postural_angles = _get_postural_angles(data)
-    postural_angles = _normalize_postural_angles(postural_angles)
+    postural_angles = _normalize_postural_angles(postural_angles, arm)
 
     relative_matrices = _compute_incremental_rotation_matrices(
         data
@@ -226,14 +298,19 @@ def _create_relative_matrices_and_postural_angles(
 def _generate_heatmap_bins(
     bin_width: int,
     elevation_range_end: int,
+    poe_range_start: int,
     poe_range_end: int,
 ) -> Iterator[BinBounds]:
     """
     Generate elevation and POE bin boundaries.
 
+    Elevation bins start at 0. POE bins start at poe_range_start, which may
+    be negative (e.g., -180 for the ISB convention).
+
     Args:
         bin_width (int): The width of each bin.
         elevation_range_end (int): The end of the elevation range.
+        poe_range_start (int): The start of the POE range.
         poe_range_end (int): The end of the POE range.
 
     Yields:
@@ -244,7 +321,7 @@ def _generate_heatmap_bins(
             poe_end
     """
     for elevation_start in range(0, elevation_range_end, bin_width):
-        for poe_start in range(0, poe_range_end, bin_width):
+        for poe_start in range(poe_range_start, poe_range_end, bin_width):
             yield BinBounds(
                 elevation_start=elevation_start,
                 elevation_end=elevation_start + bin_width,
@@ -567,6 +644,7 @@ def _populate_heatmap(
         relative_matrices (npt.NDArray[np.float64]): Relative rotation matrices with shape (n_frames - 1, 3, 3).
         postural_angles (PosturalAngles): Normalized postural angles for each frame.
         heatmap (Heatmap): Heatmap object to populate.
+        participant_idx (int): Index of the participant, used by the progress bar.
 
     Returns:
         Heatmap: Updated heatmap with calculated metrics for each bin.
@@ -590,6 +668,7 @@ def _populate_heatmap(
     for bin_bounds in _generate_heatmap_bins(
         heatmap.bin_width,
         heatmap.elevation_range_end,
+        heatmap.poe_range_start,
         heatmap.poe_range_end
     ):
         result = _calculate_single_bin(
@@ -599,8 +678,12 @@ def _populate_heatmap(
             **bin_bounds.__dict__,
         )
 
+        # POE bins may start at a negative angle, so index them from the
+        # start of the POE range (column 0 = poe_range_start).
         elevation_index = bin_bounds.elevation_start // heatmap.bin_width
-        poe_index = bin_bounds.poe_start // heatmap.bin_width
+        poe_index = (
+            bin_bounds.poe_start - heatmap.poe_range_start
+        ) // heatmap.bin_width
 
         _add_bin_result_to_heatmap(
             heatmap,
@@ -618,15 +701,26 @@ def _populate_heatmap(
 def calculate_bin_rotations(
     data: npt.NDArray[np.float64],
     participant_idx: int,
-) -> Heatmap:   
+    arm: Literal["left", "right"],
+) -> Heatmap:
     """
     Calculate the cumulative motion for each bin in the heatmap for a given arm.
+
+    Args:
+        data (npt.NDArray[np.float64]): Array of rotation matrices with shape (n_frames, 3, 3).
+        participant_idx (int): Index of the participant, used by the progress bar.
+        arm ('left' | 'right'): The arm the data belongs to. Used to align the
+            plane of elevation with the ISB convention.
+
+    Returns:
+        Heatmap: Heatmap with the calculated metrics for each bin.
     """
     # validate incoming data
     valid_data = _validate_rotation_data(data)
 
     # calculate relative motion
-    relative_matrices, postural_angles = _create_relative_matrices_and_postural_angles(valid_data)
+    relative_matrices, postural_angles = _create_relative_matrices_and_postural_angles(
+        valid_data, arm)
 
     # Initialize heatmap object
     heatmap = Heatmap()

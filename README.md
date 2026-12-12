@@ -65,6 +65,21 @@ $$\theta = \arccos\left(\frac{\text{trace}(R) - 1}{2}\right)$$
 - Trace values are clamped to [−1, 3] before arccos to handle numerical precision issues
 - Total rotation is the sum of all rotation angles across all frames
 
+### Plane of Elevation (POE) Convention
+
+Humerothoracic postures are found with the ISB-recommended Y-X-Y Euler decomposition (G. Wu et al. (2005)): plane of elevation, elevation, then axial rotation. The plane of elevation follows the ISB convention for **both** arms:
+
+| POE (degrees) | Arm direction                                      |
+| ------------- | -------------------------------------------------- |
+| 0             | Straight out to the side (abduction)               |
+| 90            | Straight out in front (forward flexion)            |
+| -90           | Straight out behind (backward flexion / extension) |
+| ±180          | Across the body (cross-body adduction)             |
+
+Values range from -180 to 180 degrees, so the heatmap POE bins run from -180 to 180.
+
+The raw first Euler angle does not follow this convention, and differs between arms because the two humeral IMUs are mounted as mirror images. `_align_poe_with_isb` (`modules/kinematics.py`) maps the raw angle onto the ISB convention using the raw abduction and forward flexion angles of each arm, which are set in `RAW_POE_ANCHORS` (`config.py`). This also mirrors the left arm, so both arms share the same anatomical convention. Only the postural angles used to bin the data are affected; the trace and Euler rotation totals are unchanged.
+
 ### Input Data Format
 
 Each motion capture file contains one row per frame with 18 numeric columns:
@@ -253,4 +268,3 @@ Columns:
 
 - Clean up README doc.
     - Add explanation of individual axis claclulations to mathematical foundation section
-

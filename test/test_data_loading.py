@@ -320,7 +320,8 @@ class TestLoadParticipantDetails:
 
         assert left.bin_width == 20
         assert left.elevation_range_end == 180
-        assert left.poe_range_end == 360
+        assert left.poe_range_start == -180
+        assert left.poe_range_end == 180
         np.testing.assert_array_equal(left.elevation, np.empty((0, 0)))
         np.testing.assert_array_equal(left.poe, np.empty((0, 0)))
         np.testing.assert_array_equal(left.ir_er, np.empty((0, 0)))

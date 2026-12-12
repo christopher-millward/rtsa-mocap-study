@@ -369,7 +369,7 @@ def plot_heatmap(
     # plot the heatmap with the summary statistic and its spread
     root_heatmap = getattr(getattr(data[0], side)[0], motion_type)
     root_heatmap = getattr(root_heatmap, HEATMAP_FIELDS[metric])
-    x_min = 0
+    x_min = root_heatmap.poe_range_start
     x_max = root_heatmap.poe_range_end
     y_min = 0
     y_max = root_heatmap.elevation_range_end

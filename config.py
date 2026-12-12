@@ -44,3 +44,34 @@ AXIS_MAP: dict[str, tuple[str, int]] = {
     "y": ("y", -1),
     "z": ("x", 1),
 }
+
+# Plane of Elevation (POE) Anatomical Anchors
+"""
+The raw plane of elevation (POE) angle, in degrees, at which each arm points
+straight out to the side (abduction) and straight out in front (forward
+flexion).
+
+"Raw" refers to the first angle of the Y-X-Y decomposition of the preprocessed
+rotation matrices (see `modules.kinematics._get_postural_angles`), before it
+is aligned with the ISB convention. The ISB defines POE such that 0 degrees is
+abduction, 90 degrees is forward flexion, -90 degrees is backward flexion
+(extension), and the values range from -180 to 180 degrees (G. Wu et al.
+(2005)). These anchors are used to map the raw POE angles onto that convention.
+
+The anchors are defined separately for each arm because the two humeral IMUs
+are mounted as mirror images of each other (see
+`/resources/sensor_axis_diagram.pdf`). Both sensors' z-axes point laterally,
+but their x-axes point in opposite anterior/posterior directions. As a result,
+abduction is found at the same raw angle on both arms, but forward flexion is
+found on opposite sides of it. This was confirmed with the processed data: the
+most common elevated postures (between flexion and abduction) were found
+between raw POE 0 and 90 degrees for right arms, and between raw POE 90 and
+180 degrees for left arms, regardless of which arm was operated on.
+
+Applying the anchors also mirrors the left arm's POE so that, as recommended by
+the ISB, both arms share the same anatomical convention.
+"""
+RAW_POE_ANCHORS: dict[str, dict[str, float]] = {
+    "right": {"abduction": 90.0, "forward_flexion": 0.0},
+    "left": {"abduction": 90.0, "forward_flexion": 180.0},
+}
