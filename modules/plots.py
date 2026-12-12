@@ -375,9 +375,10 @@ def plot_heatmap(
     y_max = root_heatmap.elevation_range_end
     step = root_heatmap.bin_width
 
-    # Create bin-center coordinates
-    x = np.arange(x_min, x_max, step)
-    y = np.arange(y_min, y_max, step)
+    # Bin-edge labels (one more than the number of bins), so both ends of
+    # each axis are labelled, e.g. POE runs -180 ... 180, not -180 ... 160
+    x_edges = np.arange(x_min, x_max + step, step)
+    y_edges = np.arange(y_min, y_max + step, step)
 
     # Scale values for display
     center_scaled = summary.center / scale
@@ -402,13 +403,20 @@ def plot_heatmap(
         annot_kws={"fontsize": 8},
         fmt="",
         cmap=palette,
-        xticklabels=x,
-        yticklabels=y,
+        xticklabels=False,
+        yticklabels=False,
         cbar_kws={"label": f"{statistic.capitalize()} {unit_label}"},
         ax=ax,
     )
 
+    # Place ticks on the cell boundaries (cell i spans i to i + 1)
+    ax.set_xticks(np.arange(len(x_edges)))
+    ax.set_xticklabels(x_edges)
+    ax.set_yticks(np.arange(len(y_edges)))
+    ax.set_yticklabels(y_edges)
+
     ax.invert_yaxis()
+    ax.tick_params(axis="x", labelrotation=0)
     ax.set_xlabel("Plane of Elevation (degrees)")
     ax.set_ylabel("Elevation (degrees)")
     plt.tight_layout()
