@@ -1,270 +1,343 @@
-# In Vivo RTSA Shoulder Motion Analysis
+# Quantifying In-Vivo Humerothoracic Motion After Reverse Total Shoulder Arthroplasty (RTSA)
 
-**Author:** Christopher Millward  
-**Date:** May 2026
+**Analysis code for quantifying how much, and in which postures, the shoulders of RTSA patients moved during regular daily living.**
 
-## Project Overview
+**Author:** Christopher Millward<br>
+**Date:** December 2026
 
-This project analyzes three-dimensional shoulder kinematics data from a motion capture study. The goal is to quantify total rotational motion in the shoulders of participants with Reverse Total Shoulder Arthroplasty (RTSA) implants.
+## Contents
 
-The analysis reads raw rotation matrices (3x3) and computes accumulated rotation angles, in radians, using the [trace formula](<https://en.wikipedia.org/wiki/Trace_(linear_algebra)>).
+1. [Project overview](#1-project-overview)
+2. [Methods](#2-methods)
+3. [Replicating the analysis](#3-replicating-the-analysis)
+4. [Repository structure](#4-repository-structure)
+5. [Researchers](#5-researchers)
+6. [Citation](#6-citation)
 
----
+## 1. Project overview
 
-## Algorithm Workflow
+### Research objectives
+
+Reverse total shoulder arthroplasty (RTSA) is widely used to restore function in patients with shoulder pathology, but little is known about how much the implant is actually _loaded and moved_ in daily life. This project analyzes long-duration, free-living humerus orientation data recorded with inertial measurement units (IMUs) to describe the **amount** and **distribution** of humerothoracic motion in people with a unilateral RTSA.
+
+The analysis is **descriptive**. It does not try to explain why motion differs between participants. Specifically, it:
+
+1. Quantifies the **cumulative rotation** (degrees) and **rotation rate** (degrees per hour of recording) of the humerus relative to the thorax, for every arm.
+2. Maps **where in the shoulder's workspace** that motion occurs, by binning it by plane of elevation (POE) and elevation angle, and reports the percentage of each arm's motion found in each bin.
+3. Compares rotation rate between:
+    - operated vs. non-operated arms (within participant),
+    - male vs. female operated arms,
+    - operated arms where the RTSA is on the dominant vs. non-dominant side.
+
+### Inclusion
+
+Only participants with **exactly one RTSA and a native contralateral shoulder** are analyzed. Participants with no RTSA, bilateral RTSA, or any total shoulder arthroplasty (TSA) are excluded (see `main.py`).
+
+## 2. Methods
+
+### 2.1 Data
+
+Each participant had one tab-delimited recording with a header row and one row per sample. The first column was a timestamp (`YYYY-MM-DD H:MM:SS AM/PM`). The remaining 18 columns held the orientation of the humerus on each side as a row-major 3×3 rotation matrix (columns 1–9: left; columns 10–18: right), in the sensor frame. Data were sampled at **10 Hz**.
+
+Participant metadata (`participant_details.xlsx`) contains: `fname`, `RTSA-R`, `RTSA-L`, `TSA-R`, `TSA-L`, `R-DOM`, `L-DOM`, `Age`, `Sex` (binary flags are 1/0; exactly one dominance flag must be 1, and RTSA and TSA may not be on the same arm).
+
+### 2.2 Processing pipeline
 
 ```mermaid
----
-title: Algorithm Flowchart
----
 flowchart TD
+    %% ---------- Nodes ----------
+    inputs[(Participant details + mocap files)]
+    select[Select unilateral-RTSA participants]
 
-   start[(All participant data loaded)]
+    subgraph loop["For each participant and each arm"]
 
-   subgraph participants[For each participant]
+        subgraph preprocessing["Preprocessing"]
+            calibrate[IMU calibration]
+            align[ISB axis alignment]
+        end
 
-      subgraph arms[For each arm]
+        subgraph validation["Data validation"]
+            validate[Orthonormality and determinant check]
+        end
 
-         raw_data[Ingest the time series of rotation matrices representing the orientation of the humerus with respect to the sternum]
+        subgraph kinematics["Kinematics analysis"]
+            incremental[Determine incremental rotations between consecutive samples]
+            posture[Determine instantaneous postures]
+            binning[Assign each step to an elevation x POE bin]
+            heatmap[Sum rotations per bin]
+            derived[Rotation-rate and percent-of-total heatmaps]
+        end
 
-         traces[Calculate the amount of rotation observed between each sample]
+    end
 
-         postures[Calculate instantaneous humerothoracic postures at each sample]
+    outputs[/Statistics workbook + figures/]
 
-         subgraph regions[For each region of elevation x POE]
-            slice[Select only data within the region]
-            sum([Sum selected data to get region total])
-         end
-
-         cum_sum([Sum region totals to get cumulative total])
-      end
-   end
-
-   start --> participants
-   raw_data --> traces & postures
-   traces --> slice
-   postures --> slice
-   slice --> sum
-
-   sum --> cum_sum
+    %% ---------- Connections ----------
+    inputs --> select
+    select --> calibrate
+    calibrate --> align
+    align --> validate
+    validate --> incremental & posture
+    incremental --> heatmap
+    posture --> binning
+    binning --> heatmap
+    heatmap --> derived
+    derived --> outputs
 ```
 
-## Mathematical Foundation
+**Step 1: Preprocessing** (`modules/data_preprocessing.py`)
 
-### Rotation Matrices and Angle Calculation
+1. _IMU calibration._ The mean orientation over the first 20 samples (the known calibration posture) is used to compute a correction rotation, which is left-multiplied onto every frame:
 
-Each frame of motion capture data contains two 3×3 rotation matrices (one for each arm). These matrices encode the orientation of the humerus relative to a sensor placed on the sternum.
+    $$
+    R_{\text{corrected}} = R_{\text{corr}} \cdot R
+    $$
 
-The rotation angle **θ** for a given rotation matrix **R** is calculated from the trace (sum of diagonal elements):
+2. _Axis alignment._ Matrices are re-expressed in the ISB coordinate system (Wu et al., 2005) using the axis map in `config.py` (`AXIS_MAP`):
 
-$$\theta = \arccos\left(\frac{\text{trace}(R) - 1}{2}\right)$$
+    $$
+    R_{\text{ISB}} = T \cdot R \cdot T^{\mathsf{T}}
+    $$
 
-**Key properties:**
+3. _Validation._ Every matrix must be a proper rotation, satisfying orthonormality and a determinant of +1:
 
-- The result is always in the range [0, π] radians
-- Trace values are clamped to [−1, 3] before arccos to handle numerical precision issues
-- Total rotation is the sum of all rotation angles across all frames
+    $$
+    R^{\mathsf{T}}R = I
+    $$
 
-### Plane of Elevation (POE) Convention
+    $$
+    \det(R) = +1
+    $$
 
-Humerothoracic postures are found with the ISB-recommended Y-X-Y Euler decomposition (G. Wu et al. (2005)): plane of elevation, elevation, then axial rotation. The plane of elevation follows the ISB convention for **both** arms:
+    Both conditions must hold within a tolerance of:
 
-| POE (degrees) | Arm direction                                      |
-| ------------- | -------------------------------------------------- |
-| 0             | Straight out to the side (abduction)               |
-| 90            | Straight out in front (forward flexion)            |
-| -90           | Straight out behind (backward flexion / extension) |
-| ±180          | Across the body (cross-body adduction)             |
+    $$
+    5 \times 10^{-4}
+    $$
 
-Values range from -180 to 180 degrees, so the heatmap POE bins run from -180 to 180.
+    The tolerances are defined by `ORTHONORMAL_TOLERANCE` and `DETERMINANT_TOLERANCE`, respectively. The pipeline raises an error if either condition is violated.
+    **Step 2: Incremental rotations** (`modules/kinematics.py`)
 
-The raw first Euler angle does not follow this convention, and differs between arms because the two humeral IMUs are mounted as mirror images. `_align_poe_with_isb` (`modules/kinematics.py`) maps the raw angle onto the ISB convention using the raw abduction and forward flexion angles of each arm, which are set in `RAW_POE_ANCHORS` (`config.py`). This also mirrors the left arm, so both arms share the same anatomical convention. Only the postural angles used to bin the data are affected; the trace and Euler rotation totals are unchanged.
+The rotation between consecutive samples is
 
-### Input Data Format
+$$
+R_{\Delta}[t] = R[t+1] \cdot R[t]^{\mathsf{T}}
+$$
 
-Each motion capture file contains one row per frame with 18 numeric columns:
+, giving `n − 1` incremental rotations per arm.
 
-- Column 0: Datetime stamp
-- Columns 1–9: Left arm rotation matrix elements (row-major: L00, L01, ..., L22)
-- Columns 10–18: Right arm rotation matrix elements (row-major: R00, R01, ..., R22)
+**Step 3: Rotation magnitude (trace formula)**
+
+The angle of each incremental rotation is
+
+$$
+
+\theta = \arccos\left(\frac{\operatorname{trace}(R\_\Delta)-1}{2}\right)
+
+
+$$
+
+with the argument clipped to [−1, 1] for numerical safety. θ is always in [0, π]. Summing θ over all steps gives the arm's **cumulative rotation** — the total angular path of the humerus relative to the thorax, regardless of axis.
+
+**Step 4: Rotation about anatomical axes (Euler decomposition)**
+
+Each incremental rotation is also decomposed with the ISB-recommended intrinsic **Y-X-Y** sequence (Wu et al., 2005), which maps to the humerothoracic anatomical motions: _plane of elevation_ (first Y), _elevation_ (X), and _axial rotation, IR/ER_ (second Y). The absolute value of each component is summed independently, giving cumulative motion per axis. These per-axis totals do not sum to the trace-based total (the Euler components of a rotation are not additive in that sense), so each is normalized to its own total whenever percentages are reported.
+
+**Step 5: Posture and workspace binning**
+
+Each sample's absolute orientation is decomposed with the same Y-X-Y sequence to give the humerus's instantaneous posture:
+
+- **Elevation:** `|angle| mod 180`, range [0°, 180°).
+- **POE:** aligned to the ISB convention (see below), range [−180°, 180°).
+- **Axial rotation:** `mod 360`, range [0°, 360°).
+
+The workspace is divided into a grid of **20° × 20° bins** (elevation × POE; `Heatmap` in `schema.py`; the width must evenly divide the range). Each incremental rotation is assigned to the bin of the posture it **starts from**, and the cumulative trace rotation and the three Euler components are summed within each bin. Samples per bin are also recorded. Bins use inclusive lower and exclusive upper bounds.
+
+**POE convention.** Following the ISB, POE is 0° at abduction, +90° at forward flexion, −90° at extension (backward flexion), and ±180° across the body. Because the two humeral IMUs are mounted as mirror images (see `resources/sensor_axis_diagram.pdf`), the raw first Euler angle differs between arms. `_align_poe_with_isb` maps it onto the ISB convention using per-arm anatomical anchors (`RAW_POE_ANCHORS` in `config.py`), which also mirrors the left arm so both arms share one convention. The anchors were confirmed against the data: the most common elevated postures lay between flexion and abduction for both arms. This alignment affects only the _binning_; trace and Euler totals are unchanged.
+
+**Step 6: Derived heatmaps** (`modules/general_utilities.py`)
+
+<table>
+    <thead>
+        <tr>
+            <th>Heatmap</th>
+            <th>Definition</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr>
+            <td>Cumulative rotation</td>
+            <td>Per-bin sum, converted from radians to degrees</td>
+        </tr>
+        <tr>
+            <td>Rotation rate</td>
+            <td>Cumulative rotation ÷ recording duration (degrees per hour)</td>
+        </tr>
+        <tr>
+            <td>Percent of total</td>
+            <td>Each bin ÷ the arm's total (trace total for cumulative rotation; each Euler component's own total for the per-axis arrays), so every array sums to 100%</td>
+        </tr>
+    </tbody>
+</table>
+
+An arm's **rotation rate** is its total cumulative rotation divided by the recording duration in hours.
+
+### 2.3 Statistics (`modules/statistics.py`)
+
+Descriptive statistics for each group: n, mean with 95% CI, SD, coefficient of variation, median, quartiles, range, skewness, and the Shapiro-Wilk p-value.
+
+| Comparison                                    | Primary test   | Sensitivity check    |
+| --------------------------------------------- | -------------- | -------------------- |
+| Operated vs. non-operated (same participants) | Paired t-test  | Wilcoxon signed-rank |
+| Male vs. female operated arms                 | Welch's t-test | Mann-Whitney U       |
+| Dominant vs. non-dominant RTSA                | Welch's t-test | Mann-Whitney U       |
+
+All tests are two-sided with α = 0.05, and **no multiple-comparison adjustment** is applied. A demographics summary table and per-bin percent-of-total tables (mean ± SD or median [Q1, Q3], selected by `PERCENT_OF_TOTAL_SUMMARY_STATISTIC` in `modules/statistics.py`) are also produced.
+
+### 2.4 Outputs (`outputs/`)
+
+| File                                     | Contents                                                                                                 |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `all_results.pkl`                        | Pickled per-participant results (all heatmaps and totals); the input for re-running statistics and plots |
+| `statistics_output.xlsx`                 | Demographics, per-arm rotation data, all group comparisons, and per-bin percent-of-total tables          |
+| `cumulative_motion_raincloud.png`        | Cumulative rotation by arm                                                                               |
+| `rotation_rate_raincloud.png`            | Rotation rate by arm and by subgroup                                                                     |
+| `operated_cumulative_motion_heatmap.png` | Operated-arm cumulative rotation across the workspace                                                    |
+| `operated_rotation_rate_heatmap.png`     | Operated-arm rotation rate across the workspace                                                          |
+| `operated_percent_of_total_heatmap.png`  | Operated-arm percentage of total rotation across the workspace                                           |
+
+## 3. Replicating the analysis
+
+### 3.1 Requirements
+
+- Python 3.14.7
+- Dependencies pinned in `requirements.txt` (NumPy, SciPy, pandas, matplotlib, seaborn, ptitprince, openpyxl, tqdm, pytest, …)
+
+### 3.2 Set up the environment
+
+```bash
+conda create -n rtsa_mocap python=3.14.7
+conda activate rtsa_mocap
+pip install -r requirements.txt
+```
+
+### 3.3 Add the data
+
+The participant data are not stored in this repository (`data/` is git-ignored). Place them as follows, or change the paths in `config.py`:
+
+```
+data/
+└── raw_normalized_data/
+    ├── participant_details.xlsx          # metadata (see §2.1)
+    └── <fname> ...                       # one tab-delimited recording per participant, named as in the `fname` column
+```
+
+### 3.4 Run the full pipeline
+
+From the project root:
+
+```bash
+python main.py
+```
+
+This loads and filters participants, runs preprocessing and kinematics for each arm (with a progress bar), saves `outputs/all_results.pkl`, writes `outputs/statistics_output.xlsx`, and saves all figures. The binning step is the slow part.
+
+To re-run only the downstream steps from the saved results (no reprocessing of raw data):
+
+```bash
+python -m modules.statistics   # statistics workbook + rotation-rate raincloud
+python -m modules.plots        # all figures
+```
+
+### 3.5 Adjust analysis settings
+
+| Setting                                    | Location                          |
+| ------------------------------------------ | --------------------------------- |
+| Input/output paths                         | `config.py`                       |
+| IMU → ISB axis mapping                     | `AXIS_MAP` in `config.py`         |
+| POE anchors per arm                        | `RAW_POE_ANCHORS` in `config.py`  |
+| Orthonormality / determinant tolerances    | `config.py`                       |
+| Bin width and ranges                       | `Heatmap` defaults in `schema.py` |
+| Percent-of-total summary (mean vs. median) | `modules/statistics.py`           |
+| Figure size, palette, DPI                  | top of `modules/plots.py`         |
+
+### 3.6 Run the tests
+
+```bash
+pytest
+```
+
+Unit tests in `test/` cover data loading and saving, preprocessing, kinematics, the schema, general utilities, and statistics.
 
 ---
 
-## Repository Structure
+## 4. Repository structure
 
 ```
 New Analysis/
-├── README.md                          # This file
-├── requirements.txt                   # Environment dependencies
-├── pytest.ini                         # pytest configuration
-├── dev.ipynb                          # Jupyter notebook for development and testing
-├── main.py                            # (placeholder) Main analysis script
+├── main.py                  # Runs the full pipeline
+├── config.py                # Paths, tolerances, axis map, POE anchors
+├── schema.py                # Heatmap, RotationData, ParticipantDetails data classes
+├── requirements.txt
+├── pytest.ini
 │
-├── utils/                             # Utility modules
-│   ├── data_loading.py                # Load participant metadata (Excel) and motion data (TSV)
-│   │
-│   ├── kinematics/                    # Shoulder kinematics calculations
-│   │    ├── cumulative.py             # Calculate cumulative rotation across all axes (single value)
-│   │    └── individual_axes.py        # Calculate rotation about each axis individually
-│   │
-│   └── visualizations.py              # (placeholder) Plotting functions
+├── modules/
+│   ├── data_loading.py      # Participant metadata (Excel) and motion data (TSV)
+│   ├── data_preprocessing.py# IMU calibration, ISB axis alignment, rotation-matrix validation
+│   ├── kinematics.py        # Incremental rotations, trace + Y-X-Y decomposition, workspace binning
+│   ├── general_utilities.py # Unit conversion, rotation-rate / percent-of-total heatmaps, stacking
+│   ├── statistics.py        # Descriptives, group comparisons, Excel report
+│   ├── plots.py             # Raincloud plots and heatmaps
+│   ├── data_saving.py       # Pickle I/O
+│   └── progress_bar.py      # Progress reporting
 │
-├── test/                              # Unit tests
-│   ├── test_data_loading.py           # Tests for participant loading and motion data I/O
-│   │
-│   └── kinematics/                    # Shoulder kinematics calculations
-│        ├── test_cumulative.py        # Tests for cumulative motion functions
-│        └── test_individual_axes.py   # Tests for individual axis rotation functions
-│
-├── raw_data/
-│   ├── participant_details.xlsx       # Metadata: participant info, RTSA/TSA status, age, dominance
-│   └── 1_R_MATRICES .../              # Motion capture files (one per test session)
-│
-└── outputs/                           # Results and generated artifacts
+├── test/                    # pytest suite
+├── notebooks/               # Exploratory and audit notebooks (data checks, development)
+├── resources/               # Sensor axis diagram
+└── outputs/                 # Results, statistics workbook, figures
 ```
 
----
+The `notebooks/` folder documents data-quality audits (orthonormality, recording length, axis orientation) and development of individual pipeline steps; it is not needed to reproduce the results.
 
-## Key Modules and Functions
+## 5. Researchers
 
-### `utils/data_loading.py`
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Role</th>
+            <th>Links</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr>
+            <td>Christopher Millward</td>
+            <td>Lead scientist & developer</td>
+            <td>
+                <a href="https://www.linkedin.com/in/christopher-millward/">LinkedIn</a><br>
+               <a href="https://github.com/christopher-millward">Github</a><br>
+                <a href="https://www.researchgate.net/profile/Christopher-Millward-2">ResearchGate</a>
+            </td>
+        </tr>
+        <tr>
+            <td>John B. Medley</td>
+            <td>Co-author</td>
+            <td>
+                <a href="https://scholar.google.com/citations?user=AzBKSI8AAAAJ&hl=en">Google Scholar</a>
+            </td>
+        </tr>
+        <tr>
+            <td>G. Daniel G. Langohr</td>
+            <td>Principal investigator</td>
+            <td>
+                <a href="https://www.eng.uwo.ca/mechanical/faculty/Langohr_D/index.html">Western University</a>
+            </td>
+        </tr>
+    </tbody>
+</table>
 
-**`load_participant_details(filepath)`**
-
-- Reads an Excel file containing participant metadata.
-- Returns a list of `ParticipantDetails` dictionaries.
-- Validates that each participant has exactly one dominant-arm flag and no RTSA/TSA overlap on the same arm.
-
-**`load_motion_capture_data(filename, data_dir='./raw_data')`**
-
-- Loads motion capture data from a tab-delimited file (as a NumPy array).
-- Expects 18 columns (left and right arm rotation matrices).
-- Skips the first row (header).
-
-### `utils/kinematics.py`
-
-**`extract_rotation_matrix(row, arm)`**
-
-- Extracts a 3×3 rotation matrix from a 1D row of motion data.
-- `arm` is either `'L'` or `'R'`.
-
-**`calculate_rotation_angle(rotation_matrix)`**
-
-- Computes the rotation angle in radians for a single 3×3 matrix using the trace formula.
-
-**`calculate_total_rotation(data, arm)`**
-
-- Vectorized computation of total rotation for an arm across all frames.
-- `data` is a 2D NumPy array (n_frames × 18).
-- Returns the sum of all rotation angles in radians.
-
-**`calculate_arm_rotations(data)`**
-
-- High-level function that computes total rotation for both arms.
-- Returns `(left_rotation, right_rotation)` in radians.
-
----
-
-## Getting Started
-
-### Requirements
-
-This project was built using python version 3.12.13. The virtual environment was managed using Anaconda + requirements.txt. The below instructions assume you have python v 3.12 or later installed as well as anaconda.
-
-### Setup
-
-1. **Build environment**<br>
-   Once you're in the project folder, create a virtual environment (using Conda or equivalent).
-
-    ```bash
-    conda create -n rtsa_mocap python=3.12
-    ```
-
-2. **Activate the environment**
-    ```bash
-    conda activate rtsa_mocap
-    ```
-3. **Install dependencies:**<br>
-   Once activated, install the dependencies
-
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-4. **Run your code**
-   Now that the environment is set up and you're inside of it, you can run what ever scripts you wish.
-
-### Usage Example
-
-In the `dev.ipynb` notebook:
-
-```python
-from utils.data_loading import load_participant_details, load_motion_capture_data
-from utils.kinematics import calculate_arm_rotations
-
-# Load participant metadata
-participants = load_participant_details('./raw_data/participant_details.xlsx')
-
-# Get the first participant's filename
-participant = participants[0]
-filename = participant['filename']
-
-# Load motion capture data for that participant
-data = load_motion_capture_data(filename)
-
-# Calculate total rotation for both arms
-left_rotation, right_rotation = calculate_arm_rotations(data)
-
-print(f"Left: {left_rotation:.2f} rad, Right: {right_rotation:.2f} rad")
-```
+<br>
 
 ---
 
-## Testing
-
-All code is tested using **pytest** with verbose output. To run tests:
-
-```bash
-# Run all tests
-pytest
-
-# Run a specific test file
-pytest test/test_kinematics.py
-
-# Run with verbose output (default)
-pytest -v
-```
-
-The test suite includes:
-
-- **Unit tests for data loading:** Participant metadata extraction, file I/O, validation rules.
-- **Unit tests for kinematics:** Rotation matrix extraction, angle calculation, accumulation across frames.
-
-Tests use mocked I/O to keep them fast and deterministic (no dependency on actual files).
-
----
-
-## Input Data Formats
-
-### Participant Details (Excel)
-
-Columns:
-
-- `fname`: Participant filename identifier
-- `RTSA-R`, `RTSA-L`: Binary flags (1 = yes, 0 = no) for Reverse TSA on right/left
-- `TSA-R`, `TSA-L`: Binary flags for total TSA
-- `R-DOM`, `L-DOM`: Binary flags for dominant arm (exactly one must be 1)
-- `Age`: Participant age in years
-
-### Motion Capture Data (Tab-Delimited)
-
-- **First row:** Header (skipped during load)
-- **Remaining rows:** One frame per row
-- **Columns 1–18:** Datetime stamp (skipped) + 18 numeric values for rotation matrices
-
----
-
-## Next Steps / TODO
-
-- Clean up README doc.
-    - Add explanation of individual axis claclulations to mathematical foundation section
+<div align="center">Christopher Millward, 2026</div>
