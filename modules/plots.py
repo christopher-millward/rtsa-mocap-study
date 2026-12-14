@@ -246,10 +246,20 @@ def plot_rotation_rate_raincloud(
     # Prep data: one row per (group, participant) in long format
     rotation_data = create_rotation_data_dataframe(data)
     arms = {
-        "Operated": rotation_data[OPERATED_ROTATION_RATE],
-        "Non-operated": rotation_data[NON_OPERATED_ROTATION_RATE],
+        "Operated — all": rotation_data[OPERATED_ROTATION_RATE],
+        "Non-operated — all": rotation_data[NON_OPERATED_ROTATION_RATE],
     }
-    comparisons = {"Arm": arms, **operated_rotation_rate_subgroups(data)}
+    comparisons = {
+        "Arm": arms,
+        **{
+            name: {
+                f"Operated — {label.lower()}": values
+                for label, values in comparison.items()
+            }
+            for name, comparison in operated_rotation_rate_subgroups(
+                data).items()
+        },
+    }
     groups = {
         label: values
         for comparison in comparisons.values()
