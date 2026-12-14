@@ -18,7 +18,6 @@ from config import (
     OPERATED_CUMULATIVE_MOTION_HEATMAP_PATH,
     OPERATED_PERCENT_OF_TOTAL_HEATMAP_PATH,
     OPERATED_ROTATION_RATE_HEATMAP_PATH,
-    OPERATED_SUBGROUP_RAINCLOUD_PATH,
     RESULTS_PICKLE_PATH,
     ROTATION_RATE_RAINCLOUD_PATH,
 )
@@ -210,24 +209,29 @@ def plot_raincloud(
                 transparent=transparent)
 
 
-def plot_operated_subgroup_raincloud(
+def plot_rotation_rate_raincloud(
     data: list[ParticipantDetails],
-    out_path: Path = OPERATED_SUBGROUP_RAINCLOUD_PATH,
-    fig_size: tuple[float, float] = (fig_size[0], 7.0),
+    out_path: Path = ROTATION_RATE_RAINCLOUD_PATH,
+    fig_size: tuple[float, float] = (fig_size[0], 9.0),
     palette: str = palette,
     transparent: bool = transparent,
     dpi: int = dpi,
     titles: bool = titles,
 ) -> None:
-    """Plot stacked rainclouds of operated-arm rotation rate by subgroup.
+    """Plot stacked rainclouds of rotation rate by arm and by subgroup.
 
-    One raincloud per group, top to bottom: men, women, RTSA on the dominant
-    arm, RTSA on the non-dominant arm. Every participant has one operated
-    arm, so the groups within each pair are independent and no pairing
-    lines are drawn. Each pair is annotated with its Welch's t-test p-value,
-    the same test reported in the statistics workbook.
+    One raincloud per group, top to bottom: operated arm, non-operated arm,
+    then the operated arm of men, women, RTSA on the dominant arm and RTSA
+    on the non-dominant arm. Each pair is annotated with the p-value of the
+    test reported in the statistics workbook:
 
-    The groups come from `operated_rotation_rate_subgroups`, so they have
+    * Operated vs non-operated: both arms come from the same participant, so
+      pairing lines are drawn and a paired t-test is used.
+    * Subgroups: every participant has one operated arm, so the groups
+      within each pair are independent, no pairing lines are drawn and
+      Welch's t-test is used.
+
+    The subgroups come from `operated_rotation_rate_subgroups`, so they have
     the same validation and exclusions as the statistics workbook.
 
     Args:
@@ -240,7 +244,12 @@ def plot_operated_subgroup_raincloud(
         titles (bool): Whether to add a title.
     """
     # Prep data: one row per (group, participant) in long format
-    comparisons = operated_rotation_rate_subgroups(data)
+    rotation_data = create_rotation_data_dataframe(data)
+    arms = {
+        "Operated": rotation_data[OPERATED_ROTATION_RATE],
+        "Non-operated": rotation_data[NON_OPERATED_ROTATION_RATE],
+    }
+    comparisons = {"Arm": arms, **operated_rotation_rate_subgroups(data)}
     groups = {
         label: values
         for comparison in comparisons.values()
@@ -257,6 +266,18 @@ def plot_operated_subgroup_raincloud(
 
     # Make raincloud
     fig, ax = plt.subplots(figsize=fig_size)
+
+    # Overlay paired observations of the two arms first
+    for operated, non_operated in zip(*arms.values()):
+        ax.plot(
+            [operated, non_operated],
+            [0, 1],
+            color="gray",
+            alpha=0.25,
+            linewidth=0.75,
+            zorder=0,
+        )
+
     pt.RainCloud(
         data=df_long,
         x="group",  # type: ignore
@@ -284,18 +305,21 @@ def plot_operated_subgroup_raincloud(
     )
     if titles:
         ax.set_title(
-            "Distribution of Humerothoracic Rotation Rate in Operated "
-            "Shoulders by Sex and Arm Dominance"
+            "Distribution of Humerothoracic Rotation Rate by Arm, and in "
+            "Operated Shoulders by Sex and Arm Dominance"
         )
 
-    # Annotate each pair with a bracket and its Welch's t-test p-value
+    # Annotate each pair with a bracket and its t-test p-value
     x_min, x_max = df_long["rate"].min(), df_long["rate"].max()
     x_range = x_max - x_min
     x_bracket = x_max + 0.05 * x_range
     bracket_width = 0.02 * x_range
     for position, comparison in enumerate(comparisons.values()):
         first, second = comparison.values()
-        _, p_value = stats.ttest_ind(first, second, equal_var=False)
+        if comparison is arms:
+            _, p_value = stats.ttest_rel(first, second)
+        else:
+            _, p_value = stats.ttest_ind(first, second, equal_var=False)
         y_top, y_bottom = 2 * position, 2 * position + 1
         ax.plot(
             [x_bracket - bracket_width, x_bracket, x_bracket,
@@ -457,18 +481,7 @@ def create_and_save_all_figures(
         titles=titles
     )
 
-    plot_raincloud(
-        data=data,
-        out_path=ROTATION_RATE_RAINCLOUD_PATH,
-        fig_size=fig_size,
-        palette=palette,
-        transparent=transparent,
-        dpi=dpi,
-        titles=titles,
-        metric="rotation_rate",
-    )
-
-    plot_operated_subgroup_raincloud(
+    plot_rotation_rate_raincloud(
         data=data,
         palette=palette,
         transparent=transparent,

@@ -1078,11 +1078,11 @@ def run_statistics(
 def main() -> None:
     """Re-run all statistics if this module is run directly.
 
-    Also draws the operated-arm subgroup raincloud figure. `modules.plots`
-    imports this module, so it is imported here rather than at the top of
-    the file to avoid a circular import.
+    Also draws the rotation rate raincloud figure. `modules.plots` imports
+    this module, so it is imported here rather than at the top of the file
+    to avoid a circular import.
     """
-    from modules.plots import plot_operated_subgroup_raincloud
+    from modules.plots import plot_rotation_rate_raincloud
 
     # Load data from pickle
     data = pd.read_pickle(Path(RESULTS_PICKLE_PATH))
@@ -1093,8 +1093,8 @@ def main() -> None:
     # Run all statistics
     run_statistics(data)
 
-    # Plot the operated-arm rotation rate of each subgroup
-    plot_operated_subgroup_raincloud(data)
+    # Plot the rotation rate of each arm and operated-arm subgroup
+    plot_rotation_rate_raincloud(data)
 
 
 if __name__ == "__main__":
