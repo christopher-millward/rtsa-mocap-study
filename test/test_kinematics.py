@@ -224,6 +224,19 @@ class TestGetPosturalAngles:
             atol=1e-10,
         )
 
+    @pytest.mark.parametrize(
+        "rotation_matrices",
+        [
+            pytest.param(np.eye(3), id="single-matrix-without-frame-axis"),
+            pytest.param(np.zeros((5, 9)), id="flattened-matrices"),
+            pytest.param(np.zeros((5, 3, 4)), id="non-3x3-matrices"),
+        ],
+    )
+    def test_rejects_invalid_shapes(self, rotation_matrices):
+        """Misshaped input must not be silently decomposed into angles."""
+        with pytest.raises(ValueError, match="must have shape"):
+            _get_postural_angles(rotation_matrices)
+
 
 class TestAlignPoeWithIsb:
     """Tests for _align_poe_with_isb."""

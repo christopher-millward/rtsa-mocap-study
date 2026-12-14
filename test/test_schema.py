@@ -87,3 +87,13 @@ class TestHeatmapPoeRange:
         second = Heatmap(poe=np.ones((9, 18)))
 
         assert first != second
+
+
+class TestHeatmapElevationRange:
+    """Tests for the elevation range of the Heatmap schema."""
+
+    def test_rejects_bin_width_that_does_not_divide_elevation_range(self):
+        """Otherwise the top elevation bin would be silently dropped."""
+        # 40 divides the POE span (360) but not the elevation range (180)
+        with pytest.raises(ValueError, match="must evenly divide 180"):
+            Heatmap(bin_width=40)

@@ -63,6 +63,14 @@ class TestGetFirstEntryTime:
         with pytest.raises(ValueError):
             _get_first_entry_time(filepath)
 
+    def test_should_return_none_when_file_does_not_exist(self, tmp_path):
+        """A missing recording gives a missing start time, not midnight."""
+        filepath = tmp_path / "missing_motion_capture.tsv"
+
+        result = _get_first_entry_time(filepath)
+
+        assert result is None
+
 
 # ----------------------------
 # Tests
