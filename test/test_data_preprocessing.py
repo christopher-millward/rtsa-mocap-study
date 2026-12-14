@@ -578,20 +578,52 @@ class TestCleanAndValidateData:
 
         np.testing.assert_array_equal(actual_data, expected_data)
 
-    def test_should_call_validate_with_cleaned_data(self):
-        """Should validate the data returned by axis correction."""
+    def test_should_call_align_with_calibrated_data(self):
+        """Should align the data returned by imu calibration."""
         raw_data = np.array(
             [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]],
             dtype=np.float32,
         )
-        cleaned_data = np.array(
+        calibrated_data = np.array(
             [[[0, 1, 0], [1, 0, 0], [0, 0, 1]]],
             dtype=np.float64,
         )
 
         with patch(
             "modules.data_preprocessing.apply_imu_calibration",
-            return_value=cleaned_data,
+            return_value=calibrated_data,
+        ), patch(
+            "modules.data_preprocessing.align_with_ISB_axes",
+        ) as mock_align, patch(
+            "modules.data_preprocessing.validate_orthonorm_and_det",
+        ):
+            clean_and_validate_data(raw_data)#type:ignore
+
+        mock_align.assert_called_once()
+        actual_data = mock_align.call_args.args[0]
+        np.testing.assert_array_equal(actual_data, calibrated_data)
+
+    def test_should_call_validate_with_cleaned_data(self):
+        """Should validate the data returned by ISB axis alignment."""
+        raw_data = np.array(
+            [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]],
+            dtype=np.float32,
+        )
+        calibrated_data = np.array(
+            [[[0, 1, 0], [1, 0, 0], [0, 0, 1]]],
+            dtype=np.float64,
+        )
+        aligned_data = np.array(
+            [[[0, 0, 1], [0, 1, 0], [1, 0, 0]]],
+            dtype=np.float64,
+        )
+
+        with patch(
+            "modules.data_preprocessing.apply_imu_calibration",
+            return_value=calibrated_data,
+        ), patch(
+            "modules.data_preprocessing.align_with_ISB_axes",
+            return_value=aligned_data,
         ), patch(
             "modules.data_preprocessing.validate_orthonorm_and_det",
         ) as mock_validate:
@@ -599,28 +631,35 @@ class TestCleanAndValidateData:
 
         mock_validate.assert_called_once()
         actual_data = mock_validate.call_args.args[0]
-        np.testing.assert_array_equal(actual_data, cleaned_data)
+        np.testing.assert_array_equal(actual_data, aligned_data)
 
     def test_should_return_cleaned_data(self):
-        """Should return the data produced by imu calibration."""
+        """Should return the data produced by ISB axis alignment."""
         raw_data = np.array(
             [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]],
             dtype=np.float32,
         )
-        cleaned_data = np.array(
+        calibrated_data = np.array(
             [[[0, 1, 0], [1, 0, 0], [0, 0, 1]]],
+            dtype=np.float64,
+        )
+        aligned_data = np.array(
+            [[[0, 0, 1], [0, 1, 0], [1, 0, 0]]],
             dtype=np.float64,
         )
 
         with patch(
             "modules.data_preprocessing.apply_imu_calibration",
-            return_value=cleaned_data,
+            return_value=calibrated_data,
+        ), patch(
+            "modules.data_preprocessing.align_with_ISB_axes",
+            return_value=aligned_data,
         ), patch(
             "modules.data_preprocessing.validate_orthonorm_and_det",
         ):
             result = clean_and_validate_data(raw_data) #type:ignore
 
-        np.testing.assert_array_equal(result, cleaned_data)
+        np.testing.assert_array_equal(result, aligned_data)
 
 
 class TestProductionISBAlignment:   
