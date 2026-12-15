@@ -12,7 +12,6 @@
 3. [Replicating the analysis](#3-replicating-the-analysis)
 4. [Repository structure](#4-repository-structure)
 5. [Researchers](#5-researchers)
-6. [Citation](#6-citation)
 
 ## 1. Project overview
 
